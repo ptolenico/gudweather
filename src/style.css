@@ -51,19 +51,18 @@ body {
   cursor: grabbing;
 }
 
-/* ---- Header ---- */
+/* ---- Header (top-right, out of the globe's way) ---- */
 .topbar {
   position: absolute;
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  text-align: center;
+  top: 16px;
+  right: 18px;
+  text-align: right;
   pointer-events: none;
   z-index: 5;
 }
 .topbar__title {
   margin: 0;
-  font-size: clamp(28px, 5vw, 52px);
+  font-size: clamp(22px, 3.4vw, 36px);
   font-weight: 800;
   letter-spacing: -0.5px;
   text-shadow: 0 4px 22px rgba(0, 0, 0, 0.6);
@@ -87,7 +86,8 @@ body {
   gap: 6px;
   margin-top: 8px;
   flex-wrap: wrap;
-  justify-content: center;
+  justify-content: flex-end;
+  max-width: 320px;
   pointer-events: auto; /* topbar is click-through; the pills must be clickable */
 }
 .lang {
@@ -123,7 +123,7 @@ body {
 /* ---- Control panel ---- */
 .panel {
   position: absolute;
-  top: 96px;
+  top: 18px;
   left: 20px;
   width: 290px;
   max-width: calc(100vw - 40px);
@@ -498,12 +498,27 @@ body {
 }
 
 @media (max-width: 560px) {
+  .topbar {
+    max-width: 72vw;
+  }
+  .topbar__tag {
+    display: none; /* save vertical space on phones */
+  }
+  .langs {
+    max-width: 72vw;
+  }
   .panel {
-    top: 78px;
-    width: calc(100vw - 80px);
+    top: 112px; /* sit below the top-right header */
+    width: calc(100vw - 32px);
   }
   .legend {
-    bottom: 10px;
+    bottom: 76px; /* clear the spin button */
     padding: 8px 12px;
+  }
+  .spinbtn {
+    left: 12px;
+    bottom: 14px;
+    padding: 8px 13px;
+    font-size: 13px;
   }
 }

@@ -385,25 +385,36 @@ function roundRect(ctx, x, y, w, h, r) {
 }
 
 // ---- "You are here" marker ------------------------------------------------
+// A small blue dot (white halo + soft glow), like a maps "current location".
 export function createLocationMarker() {
   const size = 128;
   const c = document.createElement('canvas');
   c.width = c.height = size;
   const ctx = c.getContext('2d');
-  ctx.font = `${size * 0.82}px serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('📍', size / 2, size / 2 + size * 0.04);
+  const cx = size / 2;
+  const cy = size / 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.32, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(70,150,255,0.22)'; // soft glow
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.2, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff'; // white ring
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.14, 0, Math.PI * 2);
+  ctx.fillStyle = '#2b8bff'; // blue dot
+  ctx.fill();
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
     depthWrite: false,
-    depthTest: false, // always visible, never hidden behind data emojis
+    depthTest: false, // always visible
   });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.setScalar(0.11);
-  sprite.renderOrder = 999;
+  sprite.scale.setScalar(0.03);
+  sprite.renderOrder = 950;
   return sprite;
 }

@@ -61,12 +61,12 @@ camera.position.set(0, 0.6, 3.2);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-controls.dampingFactor = 0.06;
+controls.dampingFactor = 0.08;
 controls.rotateSpeed = 0.6;
 controls.minDistance = 1.08; // allow zooming right down to street/city level
 controls.maxDistance = 6;
 controls.enablePan = false;
-controls.zoomSpeed = 0.8;
+controls.zoomSpeed = 0.6;
 
 scene.add(new THREE.AmbientLight(0x8899bb, 0.9));
 const sun = new THREE.DirectionalLight(0xffffff, 1.1);
@@ -268,7 +268,7 @@ function easeInOut(t) {
 // Closer than this orbit distance counts as "zoomed in": we swap the coarse
 // global emojis for the dense region layer and load region-specific detail.
 const ZOOM_DETAIL_DIST = 2.6;
-const CITY_DIST = 1.7; // show city labels closer than this
+const CITY_DIST = 1.55; // show city labels only when fairly close
 let emojiOn = true; // master emoji toggle state
 let focusRegion = null; // { lat, lon } the dense detail is currently loaded for
 let cityKey = ''; // guards rebuilding city labels every frame
@@ -283,13 +283,13 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
-// Desired local-grid stride for a given orbit distance: fewer, well-spaced
-// emojis when farther; gradually denser as you close in.
+// Desired local-grid stride for a given orbit distance. Up close the visible
+// patch is small but each sprite is large, so keep emojis sparse to avoid a
+// cluttered wall — bigger stride = fewer, more comfortably spaced emojis.
 function strideFor(dist) {
-  if (dist > 2.2) return 4;
-  if (dist > 1.8) return 3;
-  if (dist > 1.4) return 2;
-  return 1;
+  if (dist > 2.2) return 5;
+  if (dist > 1.7) return 4;
+  return 3;
 }
 
 // One place that reconciles every zoom-dependent layer each frame: which emoji
@@ -299,11 +299,12 @@ function applyZoomLOD() {
   const dist = camera.position.length();
   const zoomed = isZoomedIn();
 
-  // Scale sprites with distance so their on-screen size stays roughly constant.
-  const emScale = clamp(dist * 0.022, 0.02, 0.07);
+  // Scale sprites with distance so their on-screen size stays roughly constant
+  // (and modest — big emojis up close were overwhelming).
+  const emScale = clamp(dist * 0.013, 0.012, 0.05);
   emojis.setScale(emScale);
   emojisLocal.setScale(emScale);
-  marker.scale.setScalar(clamp(dist * 0.05, 0.05, 0.12));
+  marker.scale.setScalar(clamp(dist * 0.012, 0.011, 0.02));
 
   emojis.group.visible = emojiOn && !zoomed;
   const showLocal = emojiOn && zoomed && rawLocal.length > 0;
@@ -334,9 +335,9 @@ function updateCities(dist) {
     cityKey = '';
     return;
   }
-  const cityScale = clamp(dist * 0.012, 0.01, 0.018);
-  const radius = clamp((dist - 1.0) * 14, 2.5, 11);
-  const minSep = clamp(radius * 0.55, 2.5, 6); // keep labels spaced apart
+  const cityScale = clamp(dist * 0.0075, 0.006, 0.012);
+  const radius = clamp((dist - 1.0) * 14, 2.5, 9);
+  const minSep = clamp(radius * 0.6, 2.5, 6); // keep labels spaced apart
   const key = `${focusRegion.lat.toFixed(1)},${focusRegion.lon.toFixed(1)},${radius.toFixed(0)}`;
   if (key === cityKey) {
     cities.setScale(cityScale);
@@ -591,6 +592,10 @@ function animate() {
 
   if (flyAnim) flyAnim(now);
   else if (spinning) world.rotation.y += 0.00035; // gentle, slow drift
+
+  // Ease rotation sensitivity with zoom: gentle drags up close, faster far out.
+  const d = camera.position.length();
+  controls.rotateSpeed = clamp(((d - controls.minDistance) / 5) * 0.5 + 0.1, 0.1, 0.6);
   controls.update();
 
   // Zooming in to inspect a region auto-pauses the spin (region detail only
