@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#0b1026" />
+    <title>🌍 GudWeather — is it comf out there?</title>
+    <meta
+      name="description"
+      content="A playful globe that mashes all the open weather data into one comfort index, tuned to how much heat and cold you can take."
+    />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌍</text></svg>" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="globe"></canvas>
+
+      <!-- Floating tooltip that follows the cursor over the globe -->
+      <div id="tooltip" class="tooltip" hidden></div>
+
+      <!-- Big playful loading splash -->
+      <div id="loader" class="loader">
+        <div class="loader__emoji">🌍</div>
+        <div class="loader__text">Sniffing the planet's vibes…</div>
+      </div>
+
+      <!-- Top header -->
+      <header class="topbar">
+        <h1 class="topbar__title"><span class="wob">🌍</span> GudWeather</h1>
+        <p class="topbar__tag">how <em>comf</em> is it out there?</p>
+      </header>
+
+      <!-- Control panel -->
+      <aside class="panel" id="panel">
+        <button class="panel__collapse" id="panelToggle" title="Hide/show controls">⚙️</button>
+
+        <section class="panel__body">
+          <h2 class="panel__h">Your weather personality</h2>
+          <p class="panel__sub">Pick a critter, or fine-tune below 👇</p>
+
+          <div class="presets" id="presets"></div>
+
+          <div class="slider">
+            <label for="cold">🥶 Cold tolerance <span class="slider__val" id="coldVal"></span></label>
+            <input type="range" id="cold" min="0" max="100" value="40" />
+            <div class="slider__ends"><span>freeze easy</span><span>polar bear</span></div>
+          </div>
+
+          <div class="slider">
+            <label for="heat">🔥 Heat tolerance <span class="slider__val" id="heatVal"></span></label>
+            <input type="range" id="heat" min="0" max="100" value="40" />
+            <div class="slider__ends"><span>melt easy</span><span>desert lizard</span></div>
+          </div>
+
+          <div class="toggles">
+            <label class="toggle"><input type="checkbox" id="emojiToggle" checked /> <span>😎 Emojis</span></label>
+            <label class="toggle"><input type="checkbox" id="heatToggle" checked /> <span>🌡️ Heatmap</span></label>
+            <label class="toggle"><input type="checkbox" id="spinToggle" checked /> <span>🔄 Spin</span></label>
+          </div>
+
+          <button class="refresh" id="refresh">🔁 Refresh weather</button>
+          <p class="panel__src" id="dataSource"></p>
+        </section>
+      </aside>
+
+      <!-- Legend -->
+      <footer class="legend" id="legend">
+        <div class="legend__scale">
+          <span>🥶 too cold</span>
+          <div class="legend__bar"></div>
+          <span>too hot 🥵</span>
+        </div>
+        <div class="legend__mid">😎 just right</div>
+      </footer>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
