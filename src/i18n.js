@@ -59,6 +59,12 @@ const STRINGS = {
     'verdict.toasty': 'Pleasantly toasty.',
     'verdict.sweaty': 'Sweaty business out there.',
     'verdict.sun': 'Surface of the sun. Stay in.',
+    'forecast.h': '📅 Forecast',
+    'day.today': 'Today',
+    'day.tomorrow': 'Tomorrow',
+    'day.after': 'Day after',
+    'spin.pause': 'Pause spin',
+    'spin.play': 'Spin',
   },
 
   es: {
@@ -111,6 +117,12 @@ const STRINGS = {
     'verdict.toasty': 'Agradablemente calentito.',
     'verdict.sweaty': 'Cosa sudorosa ahí fuera.',
     'verdict.sun': 'La superficie del sol. Quédate dentro.',
+    'forecast.h': '📅 Pronóstico',
+    'day.today': 'Hoy',
+    'day.tomorrow': 'Mañana',
+    'day.after': 'Pasado',
+    'spin.pause': 'Pausar giro',
+    'spin.play': 'Girar',
   },
 
   fr: {
@@ -163,6 +175,12 @@ const STRINGS = {
     'verdict.toasty': 'Agréablement chaud.',
     'verdict.sweaty': 'Ça transpire dehors.',
     'verdict.sun': 'La surface du soleil. Reste à l’intérieur.',
+    'forecast.h': '📅 Prévisions',
+    'day.today': 'Aujourd’hui',
+    'day.tomorrow': 'Demain',
+    'day.after': 'Après-demain',
+    'spin.pause': 'Pause',
+    'spin.play': 'Rotation',
   },
 
   de: {
@@ -215,6 +233,12 @@ const STRINGS = {
     'verdict.toasty': 'Angenehm warm.',
     'verdict.sweaty': 'Da kommt man ins Schwitzen.',
     'verdict.sun': 'Sonnenoberfläche. Bleib drin.',
+    'forecast.h': '📅 Vorhersage',
+    'day.today': 'Heute',
+    'day.tomorrow': 'Morgen',
+    'day.after': 'Übermorgen',
+    'spin.pause': 'Pause',
+    'spin.play': 'Drehen',
   },
 
   ru: {
@@ -267,6 +291,12 @@ const STRINGS = {
     'verdict.toasty': 'Приятно тепло.',
     'verdict.sweaty': 'Жарковато, можно вспотеть.',
     'verdict.sun': 'Поверхность солнца. Сидите дома.',
+    'forecast.h': '📅 Прогноз',
+    'day.today': 'Сегодня',
+    'day.tomorrow': 'Завтра',
+    'day.after': 'Послезавтра',
+    'spin.pause': 'Пауза',
+    'spin.play': 'Вращать',
   },
 
   zh: {
@@ -319,6 +349,12 @@ const STRINGS = {
     'verdict.toasty': '暖洋洋的，很舒服。',
     'verdict.sweaty': '外面热得直冒汗。',
     'verdict.sun': '太阳表面级别。待在家吧。',
+    'forecast.h': '📅 预报',
+    'day.today': '今天',
+    'day.tomorrow': '明天',
+    'day.after': '后天',
+    'spin.pause': '暂停',
+    'spin.play': '旋转',
   },
 };
 

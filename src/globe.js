@@ -77,15 +77,16 @@ function linesFromGeo(multiLine, radius, color, opacity) {
   return new THREE.LineSegments(geo, mat);
 }
 
-// Coastlines (bright) + internal country borders (faint), as one group.
+// Coastlines + internal country borders. Dark ink lines read cleanly against
+// both the blue ocean and the bright comfort colours on land.
 export function createBorders() {
   const group = new THREE.Group();
   // mesh filter: a===b selects arcs touching a single polygon (i.e. coastline),
   // a!==b selects shared arcs (i.e. borders between two countries).
   const coast = mesh(worldTopo, COUNTRIES, (a, b) => a === b);
   const inner = mesh(worldTopo, COUNTRIES, (a, b) => a !== b);
-  group.add(linesFromGeo(coast, GLOBE_RADIUS * 1.016, 0xeaf2ff, 0.55));
-  group.add(linesFromGeo(inner, GLOBE_RADIUS * 1.014, 0xbcd0ff, 0.22));
+  group.add(linesFromGeo(coast, GLOBE_RADIUS * 1.02, 0x06121f, 0.9));
+  group.add(linesFromGeo(inner, GLOBE_RADIUS * 1.018, 0x0a1c30, 0.55));
   return group;
 }
 
@@ -296,7 +297,89 @@ export function createEmojiLayer() {
     });
   }
 
-  return { group, build, update };
+  // Uniform world-space size; main.js scales this with zoom for steady on-screen size.
+  function setScale(s) {
+    for (const o of sprites) o.sprite.scale.setScalar(s);
+  }
+
+  return { group, build, update, setScale };
+}
+
+// ---- City labels ----------------------------------------------------------
+// Pill-shaped name labels revealed when zoomed in close. Built on demand from
+// whatever cities fall in view; textures cached per name.
+export function createCityLayer() {
+  const group = new THREE.Group();
+  const cache = new Map();
+  let sprites = [];
+
+  function labelTexture(name, cap) {
+    const text = (cap ? '★ ' : '') + name;
+    if (cache.has(text)) return cache.get(text);
+    const fs = 40;
+    const pad = 18;
+    const measure = document.createElement('canvas').getContext('2d');
+    measure.font = `700 ${fs}px system-ui, sans-serif`;
+    const w = Math.ceil(measure.measureText(text).width) + pad * 2;
+    const h = fs + pad * 2;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.font = `700 ${fs}px system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(7,15,30,0.78)';
+    roundRect(ctx, 1, 1, w - 2, h - 2, h / 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(text, pad, h / 2 + 1);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const entry = { tex, aspect: w / h };
+    cache.set(text, entry);
+    return entry;
+  }
+
+  // cities: [{ n, lat, lon, cap }]; scale = label height in world units.
+  function update(cities, scale) {
+    group.clear();
+    sprites = cities.map((ct) => {
+      const { tex, aspect } = labelTexture(ct.n, ct.cap);
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.copy(latLonToVec3(ct.lat, ct.lon, GLOBE_RADIUS * 1.03));
+      sprite.scale.set(scale * aspect, scale, 1);
+      sprite.userData.aspect = aspect;
+      sprite.renderOrder = 900;
+      group.add(sprite);
+      return sprite;
+    });
+  }
+
+  function setScale(scale) {
+    for (const sp of sprites) sp.scale.set(scale * sp.userData.aspect, scale, 1);
+  }
+
+  return { group, update, setScale };
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
 }
 
 // ---- "You are here" marker ------------------------------------------------

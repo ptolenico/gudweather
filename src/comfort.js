@@ -116,15 +116,18 @@ function verdictKey(score) {
  * Decorate a list of raw weather points with score/colour/emoji for a profile.
  * Pure function — returns new objects so the renderer can diff cheaply.
  */
-export function applyProfile(points, profile) {
+export function applyProfile(points, profile, dayIndex = 0) {
   return points.map((p) => {
-    const score = comfortScore(p, profile);
+    // Pick the chosen forecast day (falls back to the point itself for old data).
+    const d = (p.days && p.days[dayIndex]) || p;
+    const score = comfortScore(d, profile);
     return {
       ...p,
+      ...d, // surface this day's temp/humidity/etc for the tooltip
       score,
       rgb: scoreToRGB(score),
       emoji: comfortEmoji(score),
-      sky: conditionEmoji(p.weatherCode, p.isDay),
+      sky: conditionEmoji(d.weatherCode, d.isDay),
       verdict: comfortVerdict(score),
     };
   });

@@ -53,6 +53,15 @@
             <div class="slider__ends"><span data-i18n="heat.lo">melt easy</span><span data-i18n="heat.hi">desert lizard</span></div>
           </div>
 
+          <div class="forecast">
+            <span class="forecast__h" data-i18n="forecast.h">📅 Forecast</span>
+            <div class="seg" id="forecast">
+              <button class="seg__btn seg__btn--on" data-day="0" data-i18n="day.today">Today</button>
+              <button class="seg__btn" data-day="1" data-i18n="day.tomorrow">Tomorrow</button>
+              <button class="seg__btn" data-day="2" data-i18n="day.after">Day after</button>
+            </div>
+          </div>
+
           <div class="toggles">
             <label class="toggle"><input type="checkbox" id="emojiToggle" checked /> <span data-i18n="toggle.emojis">😎 Emojis</span></label>
             <label class="toggle"><input type="checkbox" id="heatToggle" checked /> <span data-i18n="toggle.heatmap">🌡️ Heatmap</span></label>
@@ -66,6 +75,12 @@
           <p class="panel__src" id="dataSource"></p>
         </section>
       </aside>
+
+      <!-- Prominent spin pause/play -->
+      <button class="spinbtn spinbtn--on" id="spinBtn" title="Pause / resume rotation">
+        <span class="spinbtn__icon">⏸</span>
+        <span class="spinbtn__label">Pause spin</span>
+      </button>
 
       <!-- Legend -->
       <footer class="legend" id="legend">

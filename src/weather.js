@@ -15,7 +15,7 @@ export const LAT_MAX = 80;
 export const LON_COLS = Math.round(360 / LON_STEP);
 
 // Cache live results in the browser so reloads don't re-hit the API.
-const CACHE_PREFIX = 'gudweather:cache:v2';
+const CACHE_PREFIX = 'gudweather:cache:v3'; // bumped: payload now carries forecast
 const CACHE_TTL = 20 * 60 * 1000; // 20 min — weather barely moves faster
 
 // Local (zoomed-in) grid: a dense patch around the user for country-level detail.
@@ -31,6 +31,18 @@ const CURRENT_VARS = [
   'weather_code',
   'is_day',
 ].join(',');
+
+// Daily forecast for the 3-day slider (today / tomorrow / day after).
+const DAILY_VARS = [
+  'apparent_temperature_max',
+  'apparent_temperature_min',
+  'temperature_2m_max',
+  'temperature_2m_min',
+  'wind_speed_10m_max',
+  'weather_code',
+].join(',');
+
+export const FORECAST_DAYS = 3;
 
 /** Build the lat/lon sample grid. */
 export function buildGrid() {
@@ -145,7 +157,8 @@ async function fetchBatch(batch) {
   const lons = batch.map((p) => p.lon.toFixed(3)).join(',');
   const url =
     `${API}?latitude=${lats}&longitude=${lons}` +
-    `&current=${CURRENT_VARS}&timezone=UTC`;
+    `&current=${CURRENT_VARS}&daily=${DAILY_VARS}` +
+    `&forecast_days=${FORECAST_DAYS}&timezone=auto`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
@@ -159,9 +172,11 @@ async function fetchBatch(batch) {
     return list.map((entry, j) => {
       const base = batch[j];
       const c = entry.current || {};
-      return {
-        lat: base.lat,
-        lon: base.lon,
+      const dy = entry.daily || {};
+
+      // Today comes from the (richer) current readings; future days are daily
+      // aggregates with a daytime-weighted representative temperature.
+      const today = {
         temp: c.temperature_2m,
         humidity: c.relative_humidity_2m,
         apparentTemp: c.apparent_temperature ?? c.temperature_2m,
@@ -170,6 +185,19 @@ async function fetchBatch(batch) {
         weatherCode: c.weather_code,
         isDay: c.is_day === 1,
       };
+      const days = [today];
+      for (let k = 1; k < FORECAST_DAYS; k++) {
+        days.push({
+          temp: rep(dy.temperature_2m_max?.[k], dy.temperature_2m_min?.[k]),
+          humidity: null,
+          apparentTemp: rep(dy.apparent_temperature_max?.[k], dy.apparent_temperature_min?.[k]),
+          wind: dy.wind_speed_10m_max?.[k],
+          pressure: null,
+          weatherCode: dy.weather_code?.[k],
+          isDay: true,
+        });
+      }
+      return { lat: base.lat, lon: base.lon, ...today, days };
     });
   } finally {
     clearTimeout(timer);
@@ -210,9 +238,7 @@ function synthetic(grid) {
     else if (humidity > 65) code = 3;
     else if (humidity > 50) code = 2;
 
-    return {
-      lat: p.lat,
-      lon: p.lon,
+    const today = {
       temp: round(temp),
       humidity: round(humidity),
       apparentTemp: round(apparent),
@@ -221,6 +247,25 @@ function synthetic(grid) {
       weatherCode: code,
       isDay: true,
     };
+    // Wiggle the next two days a few degrees so the slider visibly changes.
+    const days = [today];
+    for (let k = 1; k < FORECAST_DAYS; k++) {
+      const dt = (hash(p.lat + k * 7, p.lon + k * 11) - 0.5) * 9;
+      const tp = round(temp + dt);
+      let ap = tp;
+      if (tp < 10) ap -= wind * 0.2;
+      if (tp > 24) ap += (humidity - 50) * 0.06;
+      days.push({
+        temp: tp,
+        humidity: null,
+        apparentTemp: round(ap),
+        wind: round(wind),
+        pressure: null,
+        weatherCode: code,
+        isDay: true,
+      });
+    }
+    return { lat: p.lat, lon: p.lon, ...today, days };
   });
 }
 
@@ -234,4 +279,10 @@ function clamp(v, lo, hi) {
 }
 function round(v) {
   return Math.round(v * 10) / 10;
+}
+// Daytime-weighted representative value from a daily max/min pair.
+function rep(mx, mn) {
+  if (mx == null) return mn ?? null;
+  if (mn == null) return mx;
+  return round(0.62 * mx + 0.38 * mn);
 }
