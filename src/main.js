@@ -321,10 +321,12 @@ function applyZoomLOD() {
   }
 
   updateCities(dist);
+  cullCities();
 }
 
 // Pick the cities inside the focused region and (re)build labels when the
-// region or zoom level meaningfully changes.
+// region or zoom level meaningfully changes. Labels are kept apart by a minimum
+// angular separation (biggest city wins) so they don't pile on top of each other.
 function updateCities(dist) {
   const show = dist < CITY_DIST && focusRegion;
   cities.group.visible = !!show;
@@ -332,9 +334,10 @@ function updateCities(dist) {
     cityKey = '';
     return;
   }
-  const cityScale = clamp(dist * 0.05, 0.05, 0.085);
-  const radius = clamp((dist - 1.0) * 16, 3, 13);
-  const key = `${focusRegion.lat.toFixed(0)},${focusRegion.lon.toFixed(0)},${Math.round(radius)}`;
+  const cityScale = clamp(dist * 0.012, 0.01, 0.018);
+  const radius = clamp((dist - 1.0) * 14, 2.5, 11);
+  const minSep = clamp(radius * 0.55, 2.5, 6); // keep labels spaced apart
+  const key = `${focusRegion.lat.toFixed(1)},${focusRegion.lon.toFixed(1)},${radius.toFixed(0)}`;
   if (key === cityKey) {
     cities.setScale(cityScale);
     return;
@@ -342,12 +345,23 @@ function updateCities(dist) {
   cityKey = key;
   const sel = [];
   for (const c of CITIES) {
-    if (angDist(focusRegion, { lat: c[1], lon: c[2] }) < radius) {
-      sel.push({ n: c[0], lat: c[1], lon: c[2], cap: c[3] });
-      if (sel.length >= 30) break; // CITIES is population-sorted, so these are the biggest
-    }
+    const pos = { lat: c[1], lon: c[2] };
+    if (angDist(focusRegion, pos) > radius) continue;
+    if (sel.some((s) => angDist(s, pos) < minSep)) continue; // too close to a kept label
+    sel.push({ n: c[0], lat: c[1], lon: c[2], cap: c[3] });
+    if (sel.length >= 12) break; // CITIES is population-sorted, so these are the biggest
   }
   cities.update(sel, cityScale);
+}
+
+// Hide labels that have rotated to the side/back of the globe.
+function cullCities() {
+  if (!cities.group.visible) return;
+  const camDir = camera.position.clone().normalize();
+  for (const sp of cities.group.children) {
+    const wp = sp.position.clone().applyQuaternion(world.quaternion).normalize();
+    sp.visible = wp.dot(camDir) > 0.88;
+  }
 }
 
 function angDist(a, b) {
