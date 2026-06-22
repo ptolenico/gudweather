@@ -27,6 +27,15 @@ import {
 
 const LOCAL_COLS = Math.round((LOCAL_SPAN * 2) / LOCAL_STEP) + 1;
 import { renderPresets, highlightPreset, matchPreset, toleranceWord } from './ui.js';
+import {
+  t,
+  getLang,
+  setLang,
+  langName,
+  onLangChange,
+  applyStaticTranslations,
+  LANGS,
+} from './i18n.js';
 import './style.css';
 
 // ---- Scene setup ----------------------------------------------------------
@@ -123,9 +132,22 @@ function restyle() {
 const loader = document.getElementById('loader');
 const dataSourceEl = document.getElementById('dataSource');
 
+let lastSource = null; // remember so the data-source line can be re-translated
+
+function renderDataSource(source) {
+  lastSource = source;
+  if (!source) return;
+  dataSourceEl.innerHTML = {
+    live: t('src.live'),
+    cache: t('src.live') + t('src.cached'),
+    demo: t('src.demo'),
+    error: t('src.error'),
+  }[source];
+}
+
 async function loadWeather(force = false) {
   loader.hidden = false;
-  loader.querySelector('.loader__text').textContent = 'Sniffing the planet’s vibes…';
+  loader.querySelector('.loader__text').textContent = t('loader');
   try {
     const { points, source } = await fetchWeather(grid, { force });
     rawGlobal = points;
@@ -135,18 +157,13 @@ async function loadWeather(force = false) {
     emojis.build(applyProfile(emojiSubset, profile));
     restyle();
 
-    const LIVE = 'live data · <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>';
-    dataSourceEl.innerHTML = {
-      live: LIVE,
-      cache: `${LIVE} (cached)`,
-      demo: '⚠️ rate-limited — showing a synthetic demo planet, try Refresh in a minute',
-    }[source];
+    renderDataSource(source);
 
     // Re-load local detail too if we already know where the user is.
     if (userLoc) loadLocal(userLoc.lat, userLoc.lon, force);
   } catch (err) {
     console.error(err);
-    dataSourceEl.textContent = 'Could not load weather 😬';
+    renderDataSource('error');
   } finally {
     loader.hidden = true;
   }
@@ -252,11 +269,12 @@ function syncSliders() {
 coldSlider.addEventListener('input', syncSliders);
 heatSlider.addEventListener('input', syncSliders);
 
-renderPresets(presetsEl, (p) => {
+function onPresetPick(p) {
   coldSlider.value = p.cold;
   heatSlider.value = p.heat;
   syncSliders();
-});
+}
+renderPresets(presetsEl, onPresetPick);
 
 document.getElementById('emojiToggle').addEventListener('change', (e) => {
   emojis.group.visible = e.target.checked;
@@ -272,6 +290,37 @@ document.getElementById('locate').addEventListener('click', requestLocation);
 
 document.getElementById('panelToggle').addEventListener('click', () => {
   document.getElementById('panel').classList.toggle('panel--collapsed');
+});
+
+// ---- Language switcher ----------------------------------------------------
+const langsEl = document.getElementById('langs');
+
+function buildLangSwitcher() {
+  langsEl.innerHTML = '';
+  for (const code of LANGS) {
+    const btn = document.createElement('button');
+    btn.className = 'lang';
+    btn.dataset.code = code;
+    btn.textContent = langName(code);
+    btn.addEventListener('click', () => setLang(code));
+    langsEl.appendChild(btn);
+  }
+  highlightLang();
+}
+
+function highlightLang() {
+  for (const btn of langsEl.querySelectorAll('.lang')) {
+    btn.classList.toggle('lang--on', btn.dataset.code === getLang());
+  }
+}
+
+// When the language changes, re-render everything that's generated in JS.
+onLangChange(() => {
+  highlightLang();
+  renderPresets(presetsEl, onPresetPick);
+  syncSliders(); // refreshes tolerance words + re-highlights the active preset
+  renderDataSource(lastSource);
+  if (rawGlobal.length) restyle(); // re-translate verdicts
 });
 
 // ---- Hover tooltip --------------------------------------------------------
@@ -335,11 +384,11 @@ function updateTooltip() {
     <div class="tt__head"><span class="tt__emoji">${p.emoji}</span> <span class="tt__sky">${p.sky}</span></div>
     <div class="tt__verdict">${p.verdict}</div>
     <div class="tt__grid">
-      <span>🌡️ feels</span><b>${fmt(p.apparentTemp, '°C')}</b>
-      <span>🌡️ actual</span><b>${fmt(p.temp, '°C')}</b>
-      <span>💧 humidity</span><b>${fmt(p.humidity, '%')}</b>
-      <span>💨 wind</span><b>${fmt(p.wind, ' km/h')}</b>
-      <span>📊 pressure</span><b>${fmt(p.pressure, ' hPa')}</b>
+      <span>${t('tt.feels')}</span><b>${fmt(p.apparentTemp, '°C')}</b>
+      <span>${t('tt.actual')}</span><b>${fmt(p.temp, '°C')}</b>
+      <span>${t('tt.humidity')}</span><b>${fmt(p.humidity, '%')}</b>
+      <span>${t('tt.wind')}</span><b>${fmt(p.wind, ' km/h')}</b>
+      <span>${t('tt.pressure')}</span><b>${fmt(p.pressure, ' hPa')}</b>
     </div>`;
 }
 
@@ -365,6 +414,8 @@ window.addEventListener('resize', () => {
 });
 
 // ---- Go -------------------------------------------------------------------
+applyStaticTranslations();
+buildLangSwitcher();
 syncSliders();
 animate();
 loadWeather().then(() => requestLocation());

@@ -1,11 +1,15 @@
 // ui.js
 // Playful UI bits: weather-personality presets and a few DOM helpers.
+// Display text lives in i18n.js (keyed by preset id); this file only knows the
+// tuning numbers, so presets stay identical across languages.
+
+import { t } from './i18n.js';
 
 export const PRESETS = [
-  { id: 'penguin', label: '🐧 Penguin', cold: 92, heat: 22, blurb: 'Cold? Never heard of her.' },
-  { id: 'bear', label: '🐻 Bear', cold: 74, heat: 46, blurb: 'Cosy in a snowstorm.' },
-  { id: 'goldilocks', label: '😎 Goldilocks', cold: 45, heat: 45, blurb: 'Everything must be just right.' },
-  { id: 'lizard', label: '🦎 Lizard', cold: 16, heat: 92, blurb: 'Bring on the heat.' },
+  { id: 'penguin', cold: 92, heat: 22 },
+  { id: 'bear', cold: 74, heat: 46 },
+  { id: 'goldilocks', cold: 45, heat: 45 },
+  { id: 'lizard', cold: 16, heat: 92 },
 ];
 
 /** Build the preset buttons and call onPick(preset) when one is clicked. */
@@ -15,8 +19,8 @@ export function renderPresets(container, onPick) {
     const btn = document.createElement('button');
     btn.className = 'preset';
     btn.dataset.id = p.id;
-    btn.title = p.blurb;
-    btn.textContent = p.label;
+    btn.title = t(`preset.${p.id}.blurb`);
+    btn.textContent = t(`preset.${p.id}.label`);
     btn.addEventListener('click', () => onPick(p));
     container.appendChild(btn);
   }
@@ -35,9 +39,9 @@ export function matchPreset(cold, heat) {
 }
 
 export function toleranceWord(v) {
-  if (v < 20) return 'tiny';
-  if (v < 40) return 'low';
-  if (v < 60) return 'medium';
-  if (v < 80) return 'high';
-  return 'epic';
+  if (v < 20) return t('tol.tiny');
+  if (v < 40) return t('tol.low');
+  if (v < 60) return t('tol.medium');
+  if (v < 80) return t('tol.high');
+  return t('tol.epic');
 }

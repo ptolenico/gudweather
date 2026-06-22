@@ -2,6 +2,8 @@
 // Turns raw weather readings into a single "comfort score" tuned to a person's
 // tolerance for heat and cold, plus the colours and emojis used to draw it.
 
+import { t } from './i18n.js';
+
 // The score runs from -1 (miserably cold) through 0 (chef's kiss) to +1
 // (miserably hot). Everything downstream — colour, emoji, legend — is derived
 // from this one number so the whole globe restyles instantly when the sliders
@@ -95,15 +97,19 @@ export function comfortEmoji(score) {
   return '🔥';
 }
 
-// A cheeky one-liner for the tooltip.
+// A cheeky one-liner for the tooltip, translated to the current language.
 export function comfortVerdict(score) {
-  if (score <= -0.8) return 'Absolutely glacial. Bring a yeti.';
-  if (score <= -0.5) return 'Brrr — proper coat weather.';
-  if (score <= -0.2) return 'A touch nippy, grab a jumper.';
-  if (score < 0.2) return 'Chef’s kiss. Go outside!';
-  if (score < 0.5) return 'Pleasantly toasty.';
-  if (score < 0.8) return 'Sweaty business out there.';
-  return 'Surface of the sun. Stay in.';
+  return t(verdictKey(score));
+}
+
+function verdictKey(score) {
+  if (score <= -0.8) return 'verdict.glacial';
+  if (score <= -0.5) return 'verdict.coat';
+  if (score <= -0.2) return 'verdict.nippy';
+  if (score < 0.2) return 'verdict.kiss';
+  if (score < 0.5) return 'verdict.toasty';
+  if (score < 0.8) return 'verdict.sweaty';
+  return 'verdict.sun';
 }
 
 /**
