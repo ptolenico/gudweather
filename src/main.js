@@ -3,7 +3,14 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
-import { fetchWeather, buildGrid, LON_COLS } from './weather.js';
+import {
+  fetchWeather,
+  fetchLocalWeather,
+  buildGrid,
+  LON_COLS,
+  LOCAL_SPAN,
+  LOCAL_STEP,
+} from './weather.js';
 import { applyProfile } from './comfort.js';
 import {
   createBaseSphere,
@@ -12,10 +19,13 @@ import {
   createStars,
   createHeatmapLayer,
   createEmojiLayer,
+  createLocationMarker,
   latLonToVec3,
   vec3ToLatLon,
   GLOBE_RADIUS,
 } from './globe.js';
+
+const LOCAL_COLS = Math.round((LOCAL_SPAN * 2) / LOCAL_STEP) + 1;
 import { renderPresets, highlightPreset, matchPreset, toleranceWord } from './ui.js';
 import './style.css';
 
@@ -59,39 +69,54 @@ const baseSphere = createBaseSphere();
 const atmosphere = createAtmosphere();
 const coastlines = createCoastlines();
 const heatmap = createHeatmapLayer();
-const emojis = createEmojiLayer();
+const emojis = createEmojiLayer(); // coarse global emojis
+const emojisLocal = createEmojiLayer(); // dense local emojis
+const marker = createLocationMarker(); // "you are here" pin
 
-world.add(baseSphere, atmosphere, coastlines, heatmap.mesh, emojis.group);
+world.add(
+  baseSphere,
+  atmosphere,
+  coastlines,
+  heatmap.mesh,
+  emojis.group,
+  emojisLocal.group,
+  marker
+);
+marker.visible = false;
 
 // ---- App state ------------------------------------------------------------
 const grid = buildGrid();
-let rawPoints = []; // undecorated weather samples
-let dataMap = new Map(); // "lat|lon" -> decorated point (for hover)
-let emojiSubset = []; // decimated grid for emoji sprites
+let rawGlobal = []; // undecorated global weather samples
+let rawLocal = []; // undecorated dense local samples (around the user)
+let emojiSubset = []; // decimated global grid for emoji sprites
+let localEmojiSubset = []; // decimated local grid for emoji sprites
+let decoratedAll = []; // global + local, decorated, for hover lookups
+let userLoc = null; // { lat, lon } once located
 let profile = { cold: 0.4, heat: 0.4 };
 let spinning = true;
 
-// Decimate the grid (every other row & column) so emojis aren't a cluttered wall.
-function pickEmojiPoints(points) {
+// Decimate a row-major grid (every other row & column) so emojis aren't a wall.
+function pickEmojiPoints(points, cols) {
   return points.filter((_, i) => {
-    const row = Math.floor(i / LON_COLS);
-    const col = i % LON_COLS;
+    const row = Math.floor(i / cols);
+    const col = i % cols;
     return row % 2 === 0 && col % 2 === 0;
   });
 }
 
-function keyFor(lat, lon) {
-  return `${lat}|${lon}`;
-}
-
 // Recompute colours/emojis for the current profile and push to the layers.
 function restyle() {
-  const decorated = applyProfile(rawPoints, profile);
-  dataMap = new Map(decorated.map((p) => [keyFor(p.lat, p.lon), p]));
-  heatmap.update(decorated);
+  const dGlobal = applyProfile(rawGlobal, profile);
+  const dLocal = applyProfile(rawLocal, profile);
+  heatmap.update(dGlobal, dLocal);
 
-  const subsetDecorated = applyProfile(emojiSubset, profile);
-  emojis.update(subsetDecorated);
+  emojis.update(applyProfile(emojiSubset, profile));
+  if (localEmojiSubset.length) {
+    emojisLocal.update(applyProfile(localEmojiSubset, profile));
+  }
+
+  // Local points first so the denser data wins ties when hovering.
+  decoratedAll = dLocal.concat(dGlobal);
 }
 
 // ---- Data loading ---------------------------------------------------------
@@ -103,8 +128,8 @@ async function loadWeather(force = false) {
   loader.querySelector('.loader__text').textContent = 'Sniffing the planet’s vibes…';
   try {
     const { points, source } = await fetchWeather(grid, { force });
-    rawPoints = points;
-    emojiSubset = pickEmojiPoints(points);
+    rawGlobal = points;
+    emojiSubset = pickEmojiPoints(points, LON_COLS);
 
     // Build emoji sprites once (positions are fixed), then style for profile.
     emojis.build(applyProfile(emojiSubset, profile));
@@ -116,12 +141,85 @@ async function loadWeather(force = false) {
       cache: `${LIVE} (cached)`,
       demo: '⚠️ rate-limited — showing a synthetic demo planet, try Refresh in a minute',
     }[source];
+
+    // Re-load local detail too if we already know where the user is.
+    if (userLoc) loadLocal(userLoc.lat, userLoc.lon, force);
   } catch (err) {
     console.error(err);
     dataSourceEl.textContent = 'Could not load weather 😬';
   } finally {
     loader.hidden = true;
   }
+}
+
+// Fetch + display the dense local patch around a location.
+async function loadLocal(lat, lon, force = false) {
+  try {
+    const { points } = await fetchLocalWeather(lat, lon, { force });
+    rawLocal = points;
+    localEmojiSubset = pickEmojiPoints(points, LOCAL_COLS);
+    emojisLocal.build(applyProfile(localEmojiSubset, profile));
+    restyle();
+  } catch (err) {
+    console.warn('[GudWeather] local detail failed:', err.message);
+  }
+}
+
+// ---- Geolocation + fly-to -------------------------------------------------
+const spinToggleEl = () => document.getElementById('spinToggle');
+
+function requestLocation() {
+  if (!navigator.geolocation) {
+    console.warn('[GudWeather] geolocation unavailable');
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => onLocation(pos.coords.latitude, pos.coords.longitude),
+    (err) => console.warn('[GudWeather] geolocation denied/failed:', err.message),
+    { enableHighAccuracy: false, timeout: 8000, maximumAge: 10 * 60 * 1000 }
+  );
+}
+
+function onLocation(lat, lon) {
+  userLoc = { lat, lon };
+  marker.position.copy(latLonToVec3(lat, lon, GLOBE_RADIUS * 1.06));
+  marker.visible = true;
+  flyToLatLon(lat, lon);
+  loadLocal(lat, lon);
+}
+
+// Camera fly-to: slerp the camera direction onto the target location while
+// easing the orbit distance inward. Disables auto-spin so the target holds.
+const IDENTITY_Q = new THREE.Quaternion();
+let flyAnim = null;
+
+function flyToLatLon(lat, lon, distance = 1.85, duration = 1700) {
+  spinning = false;
+  spinToggleEl().checked = false;
+
+  const startPos = camera.position.clone();
+  const startDir = startPos.clone().normalize();
+  const startDist = startPos.length();
+  const endDir = latLonToVec3(lat, lon, 1)
+    .applyQuaternion(world.quaternion)
+    .normalize();
+  const qFull = new THREE.Quaternion().setFromUnitVectors(startDir, endDir);
+  const t0 = performance.now();
+
+  flyAnim = (now) => {
+    const t = Math.min(1, (now - t0) / duration);
+    const e = easeInOut(t);
+    const q = new THREE.Quaternion().slerpQuaternions(IDENTITY_Q, qFull, e);
+    const dir = startDir.clone().applyQuaternion(q);
+    const dist = startDist + (distance - startDist) * e;
+    camera.position.copy(dir.multiplyScalar(dist));
+    camera.lookAt(0, 0, 0);
+    if (t >= 1) flyAnim = null;
+  };
+}
+
+function easeInOut(t) {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 }
 
 // ---- UI wiring ------------------------------------------------------------
@@ -137,7 +235,7 @@ function queueRestyle() {
   restyleQueued = true;
   requestAnimationFrame(() => {
     restyleQueued = false;
-    if (rawPoints.length) restyle();
+    if (rawGlobal.length) restyle();
   });
 }
 
@@ -170,6 +268,7 @@ document.getElementById('spinToggle').addEventListener('change', (e) => {
   spinning = e.target.checked;
 });
 document.getElementById('refresh').addEventListener('click', () => loadWeather(true));
+document.getElementById('locate').addEventListener('click', requestLocation);
 
 document.getElementById('panelToggle').addEventListener('click', () => {
   document.getElementById('panel').classList.toggle('panel--collapsed');
@@ -194,12 +293,24 @@ window.addEventListener('pointerleave', () => {
   tooltip.hidden = true;
 });
 
-function snap(value, step, min) {
-  return Math.round((value - min) / step) * step + min;
+// Nearest decorated sample to a lat/lon (angular-ish distance with lon wrap).
+function nearestPoint(lat, lon) {
+  let best = null;
+  let bestD = Infinity;
+  for (const p of decoratedAll) {
+    let dlon = Math.abs(p.lon - lon);
+    if (dlon > 180) dlon = 360 - dlon;
+    const d = (p.lat - lat) ** 2 + dlon ** 2;
+    if (d < bestD) {
+      bestD = d;
+      best = p;
+    }
+  }
+  return best;
 }
 
 function updateTooltip() {
-  if (!pointerOnScreen || !rawPoints.length) {
+  if (!pointerOnScreen || !decoratedAll.length) {
     tooltip.hidden = true;
     return;
   }
@@ -213,11 +324,7 @@ function updateTooltip() {
   const local = world.worldToLocal(hit.point.clone());
   const { lat, lon } = vec3ToLatLon(local);
 
-  // Snap to the nearest grid sample.
-  const sLat = snap(lat, 7, -58);
-  let sLon = snap(lon, 8, -180);
-  if (sLon >= 180) sLon -= 360;
-  const p = dataMap.get(keyFor(sLat, sLon));
+  const p = nearestPoint(lat, lon);
   if (!p) {
     tooltip.hidden = true;
     return;
@@ -244,7 +351,8 @@ function fmt(v, unit) {
 // ---- Render loop ----------------------------------------------------------
 function animate() {
   requestAnimationFrame(animate);
-  if (spinning) world.rotation.y += 0.0012;
+  if (flyAnim) flyAnim(performance.now());
+  else if (spinning) world.rotation.y += 0.0012;
   controls.update();
   updateTooltip();
   renderer.render(scene, camera);
@@ -259,4 +367,4 @@ window.addEventListener('resize', () => {
 // ---- Go -------------------------------------------------------------------
 syncSliders();
 animate();
-loadWeather();
+loadWeather().then(() => requestLocation());

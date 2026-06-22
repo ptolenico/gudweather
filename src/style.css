@@ -238,25 +238,39 @@ body {
   cursor: pointer;
 }
 
-.refresh {
-  width: 100%;
-  padding: 11px;
+.actions {
+  display: flex;
+  gap: 8px;
+}
+.btn {
+  flex: 1;
+  padding: 11px 8px;
   border: none;
   border-radius: 14px;
-  background: linear-gradient(90deg, var(--accent), var(--accent2));
-  color: #1a1030;
   font-family: inherit;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
   cursor: pointer;
-  transition: transform 0.12s, filter 0.15s;
+  transition: transform 0.12s, filter 0.15s, background 0.15s;
 }
-.refresh:hover {
+.btn:hover {
   transform: translateY(-2px);
   filter: brightness(1.08);
 }
-.refresh:active {
+.btn:active {
   transform: translateY(0);
+}
+.refresh {
+  background: linear-gradient(90deg, var(--accent), var(--accent2));
+  color: #1a1030;
+}
+.btn--ghost {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  border: 1.5px solid var(--panel-edge);
+}
+.btn--ghost:hover {
+  background: rgba(255, 255, 255, 0.16);
 }
 .panel__src {
   margin: 10px 0 0;

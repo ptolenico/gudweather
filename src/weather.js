@@ -15,8 +15,12 @@ export const LAT_MAX = 80;
 export const LON_COLS = Math.round(360 / LON_STEP);
 
 // Cache live results in the browser so reloads don't re-hit the API.
-const CACHE_KEY = 'gudweather:cache:v1';
+const CACHE_PREFIX = 'gudweather:cache:v2';
 const CACHE_TTL = 20 * 60 * 1000; // 20 min — weather barely moves faster
+
+// Local (zoomed-in) grid: a dense patch around the user for country-level detail.
+export const LOCAL_SPAN = 9; // degrees out from the centre in each direction
+export const LOCAL_STEP = 1.5; // degrees between local samples
 
 const CURRENT_VARS = [
   'temperature_2m',
@@ -41,17 +45,44 @@ export function buildGrid() {
   return pts;
 }
 
+/** Build a dense local grid centred on (lat, lon) for the zoomed-in view. */
+export function buildLocalGrid(lat, lon, span = LOCAL_SPAN, step = LOCAL_STEP) {
+  const pts = [];
+  for (let dlat = -span; dlat <= span + 1e-6; dlat += step) {
+    for (let dlon = -span; dlon <= span + 1e-6; dlon += step) {
+      let la = lat + dlat;
+      let lo = lon + dlon;
+      la = Math.max(-89, Math.min(89, la));
+      if (lo > 180) lo -= 360;
+      if (lo < -180) lo += 360;
+      pts.push({ lat: round(la), lon: round(lo) });
+    }
+  }
+  return pts;
+}
+
 /**
- * Fetch current weather for every grid point.
- * Uses a short-lived browser cache, falls back to synthetic data if the live
- * fetch fails (e.g. rate-limited) or takes > 12 s.
- * @param {object[]} grid
+ * Fetch current weather for the global grid (cached, with synthetic fallback).
  * @param {{force?: boolean}} opts  force=true skips the cache (Refresh button)
  * @returns {Promise<{points: object[], source: 'live'|'cache'|'demo'}>}
  */
-export async function fetchWeather(grid = buildGrid(), { force = false } = {}) {
+export function fetchWeather(grid = buildGrid(), { force = false } = {}) {
+  return fetchGrid(grid, `${CACHE_PREFIX}:global`, force, true);
+}
+
+/**
+ * Fetch a dense local grid around (lat, lon). No synthetic fallback — if it
+ * can't load we simply skip the local detail layer.
+ */
+export function fetchLocalWeather(lat, lon, { force = false } = {}) {
+  const grid = buildLocalGrid(lat, lon);
+  const key = `${CACHE_PREFIX}:local:${lat.toFixed(1)}:${lon.toFixed(1)}`;
+  return fetchGrid(grid, key, force, false);
+}
+
+async function fetchGrid(grid, cacheKey, force, allowSynthetic) {
   if (!force) {
-    const cached = readCache();
+    const cached = readCache(cacheKey);
     if (cached) return { points: cached, source: 'cache' };
   }
 
@@ -60,20 +91,20 @@ export async function fetchWeather(grid = buildGrid(), { force = false } = {}) {
   );
   try {
     const points = await Promise.race([fetchLive(grid), timeout]);
-    writeCache(points);
+    writeCache(cacheKey, points);
     return { points, source: 'live' };
   } catch (err) {
-    console.warn('[GudWeather] live fetch failed, using synthetic data:', err.message);
-    // If a fetch fails but we have *any* cached data, prefer that over synthetic.
-    const stale = readCache(true);
+    console.warn('[GudWeather] fetch failed:', err.message);
+    const stale = readCache(cacheKey, true);
     if (stale) return { points: stale, source: 'cache' };
-    return { points: synthetic(grid), source: 'demo' };
+    if (allowSynthetic) return { points: synthetic(grid), source: 'demo' };
+    return { points: [], source: 'demo' };
   }
 }
 
-function readCache(ignoreAge = false) {
+function readCache(key, ignoreAge = false) {
   try {
-    const raw = localStorage.getItem(CACHE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const { ts, points } = JSON.parse(raw);
     if (!ignoreAge && Date.now() - ts > CACHE_TTL) return null;
@@ -83,9 +114,9 @@ function readCache(ignoreAge = false) {
   }
 }
 
-function writeCache(points) {
+function writeCache(key, points) {
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), points }));
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), points }));
   } catch {
     /* private mode / quota — caching is best-effort */
   }

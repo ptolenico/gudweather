@@ -127,10 +127,16 @@ export function createHeatmapLayer() {
   });
   const meshObj = new THREE.Mesh(geo, mat);
 
-  function update(points) {
+  // Paint the coarse global field, then (optionally) a denser local patch on
+  // top with smaller blobs so zoomed-in detail isn't blurred away.
+  function update(globalPoints, localPoints = []) {
     ctx.clearRect(0, 0, W, H);
-    // Blob radius a touch bigger than grid spacing for smooth overlap.
-    const blobR = 105;
+    paintSet(globalPoints, 105);
+    paintSet(localPoints, 30);
+    texture.needsUpdate = true;
+  }
+
+  function paintSet(points, blobR) {
     for (const p of points) {
       const x = ((p.lon + 180) / 360) * W;
       const y = ((90 - p.lat) / 180) * H;
@@ -140,7 +146,6 @@ export function createHeatmapLayer() {
       if (x < blobR) paintBlob(ctx, x + W, y, blobR, r, g, b);
       if (x > W - blobR) paintBlob(ctx, x - W, y, blobR, r, g, b);
     }
-    texture.needsUpdate = true;
   }
 
   return { mesh: meshObj, update };
@@ -211,4 +216,28 @@ export function createEmojiLayer() {
   }
 
   return { group, build, update };
+}
+
+// ---- "You are here" marker ------------------------------------------------
+export function createLocationMarker() {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.font = `${size * 0.82}px serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('📍', size / 2, size / 2 + size * 0.04);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false, // always visible, never hidden behind data emojis
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.setScalar(0.11);
+  sprite.renderOrder = 999;
+  return sprite;
 }
