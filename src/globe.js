@@ -130,7 +130,7 @@ export function createHeatmapLayer() {
   function update(points) {
     ctx.clearRect(0, 0, W, H);
     // Blob radius a touch bigger than grid spacing for smooth overlap.
-    const blobR = 78;
+    const blobR = 105;
     for (const p of points) {
       const x = ((p.lon + 180) / 360) * W;
       const y = ((90 - p.lat) / 180) * H;

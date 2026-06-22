@@ -7,11 +7,16 @@
 const API = 'https://api.open-meteo.com/v1/forecast';
 
 // Grid resolution. Coarser = fewer requests + faster; finer = smoother heatmap.
-export const LAT_STEP = 7; // degrees
-export const LON_STEP = 8; // degrees
+// ~420 points keeps a single burst under Open-Meteo's ~600 calls/minute limit.
+export const LAT_STEP = 10; // degrees
+export const LON_STEP = 12; // degrees
 export const LAT_MIN = -58; // skip the deep south pole (no people, no data)
 export const LAT_MAX = 80;
 export const LON_COLS = Math.round(360 / LON_STEP);
+
+// Cache live results in the browser so reloads don't re-hit the API.
+const CACHE_KEY = 'gudweather:cache:v1';
+const CACHE_TTL = 20 * 60 * 1000; // 20 min — weather barely moves faster
 
 const CURRENT_VARS = [
   'temperature_2m',
@@ -38,19 +43,51 @@ export function buildGrid() {
 
 /**
  * Fetch current weather for every grid point.
- * Falls back to synthetic data if live fetch fails or takes > 12 s.
- * @returns {Promise<{points: object[], source: 'live'|'demo'}>}
+ * Uses a short-lived browser cache, falls back to synthetic data if the live
+ * fetch fails (e.g. rate-limited) or takes > 12 s.
+ * @param {object[]} grid
+ * @param {{force?: boolean}} opts  force=true skips the cache (Refresh button)
+ * @returns {Promise<{points: object[], source: 'live'|'cache'|'demo'}>}
  */
-export async function fetchWeather(grid = buildGrid()) {
+export async function fetchWeather(grid = buildGrid(), { force = false } = {}) {
+  if (!force) {
+    const cached = readCache();
+    if (cached) return { points: cached, source: 'cache' };
+  }
+
   const timeout = new Promise((_, reject) =>
     setTimeout(() => reject(new Error('timeout')), 12000)
   );
   try {
     const points = await Promise.race([fetchLive(grid), timeout]);
+    writeCache(points);
     return { points, source: 'live' };
   } catch (err) {
     console.warn('[GudWeather] live fetch failed, using synthetic data:', err.message);
+    // If a fetch fails but we have *any* cached data, prefer that over synthetic.
+    const stale = readCache(true);
+    if (stale) return { points: stale, source: 'cache' };
     return { points: synthetic(grid), source: 'demo' };
+  }
+}
+
+function readCache(ignoreAge = false) {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const { ts, points } = JSON.parse(raw);
+    if (!ignoreAge && Date.now() - ts > CACHE_TTL) return null;
+    return points;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(points) {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), points }));
+  } catch {
+    /* private mode / quota — caching is best-effort */
   }
 }
 

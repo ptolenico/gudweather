@@ -98,11 +98,11 @@ function restyle() {
 const loader = document.getElementById('loader');
 const dataSourceEl = document.getElementById('dataSource');
 
-async function loadWeather() {
+async function loadWeather(force = false) {
   loader.hidden = false;
   loader.querySelector('.loader__text').textContent = 'Sniffing the planet’s vibes…';
   try {
-    const { points, source } = await fetchWeather(grid);
+    const { points, source } = await fetchWeather(grid, { force });
     rawPoints = points;
     emojiSubset = pickEmojiPoints(points);
 
@@ -110,10 +110,12 @@ async function loadWeather() {
     emojis.build(applyProfile(emojiSubset, profile));
     restyle();
 
-    dataSourceEl.innerHTML =
-      source === 'live'
-        ? 'live data · <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>'
-        : '⚠️ offline — showing a synthetic demo planet';
+    const LIVE = 'live data · <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>';
+    dataSourceEl.innerHTML = {
+      live: LIVE,
+      cache: `${LIVE} (cached)`,
+      demo: '⚠️ rate-limited — showing a synthetic demo planet, try Refresh in a minute',
+    }[source];
   } catch (err) {
     console.error(err);
     dataSourceEl.textContent = 'Could not load weather 😬';
@@ -167,7 +169,7 @@ document.getElementById('heatToggle').addEventListener('change', (e) => {
 document.getElementById('spinToggle').addEventListener('change', (e) => {
   spinning = e.target.checked;
 });
-document.getElementById('refresh').addEventListener('click', loadWeather);
+document.getElementById('refresh').addEventListener('click', () => loadWeather(true));
 
 document.getElementById('panelToggle').addEventListener('click', () => {
   document.getElementById('panel').classList.toggle('panel--collapsed');
