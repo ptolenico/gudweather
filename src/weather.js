@@ -38,11 +38,15 @@ export function buildGrid() {
 
 /**
  * Fetch current weather for every grid point.
+ * Falls back to synthetic data if live fetch fails or takes > 12 s.
  * @returns {Promise<{points: object[], source: 'live'|'demo'}>}
  */
 export async function fetchWeather(grid = buildGrid()) {
+  const timeout = new Promise((_, reject) =>
+    setTimeout(() => reject(new Error('timeout')), 12000)
+  );
   try {
-    const points = await fetchLive(grid);
+    const points = await Promise.race([fetchLive(grid), timeout]);
     return { points, source: 'live' };
   } catch (err) {
     console.warn('[GudWeather] live fetch failed, using synthetic data:', err.message);
@@ -52,28 +56,42 @@ export async function fetchWeather(grid = buildGrid()) {
 
 async function fetchLive(grid) {
   // Open-Meteo accepts comma-separated coordinate lists. Batch to keep URLs
-  // sane and stay friendly to the free tier.
+  // sane and stay friendly to the free tier. Batches run in parallel.
   const BATCH = 90;
-  const out = [];
-
+  const batches = [];
   for (let i = 0; i < grid.length; i += BATCH) {
-    const batch = grid.slice(i, i + BATCH);
-    const lats = batch.map((p) => p.lat.toFixed(3)).join(',');
-    const lons = batch.map((p) => p.lon.toFixed(3)).join(',');
-    const url =
-      `${API}?latitude=${lats}&longitude=${lons}` +
-      `&current=${CURRENT_VARS}&timezone=UTC`;
+    batches.push(grid.slice(i, i + BATCH));
+  }
 
-    const res = await fetch(url);
+  const results = await Promise.all(
+    batches.map((batch) => fetchBatch(batch))
+  );
+
+  const out = results.flat();
+  if (!out.length) throw new Error('empty response');
+  return out;
+}
+
+async function fetchBatch(batch) {
+  const lats = batch.map((p) => p.lat.toFixed(3)).join(',');
+  const lons = batch.map((p) => p.lon.toFixed(3)).join(',');
+  const url =
+    `${API}?latitude=${lats}&longitude=${lons}` +
+    `&current=${CURRENT_VARS}&timezone=UTC`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
 
     // A single coordinate returns an object; multiple return an array.
     const list = Array.isArray(data) ? data : [data];
-    list.forEach((entry, j) => {
+    return list.map((entry, j) => {
       const base = batch[j];
       const c = entry.current || {};
-      out.push({
+      return {
         lat: base.lat,
         lon: base.lon,
         temp: c.temperature_2m,
@@ -83,12 +101,11 @@ async function fetchLive(grid) {
         pressure: c.surface_pressure,
         weatherCode: c.weather_code,
         isDay: c.is_day === 1,
-      });
+      };
     });
+  } finally {
+    clearTimeout(timer);
   }
-
-  if (!out.length) throw new Error('empty response');
-  return out;
 }
 
 // ---- Synthetic fallback ---------------------------------------------------
