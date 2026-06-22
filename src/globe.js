@@ -4,11 +4,12 @@
 // an atmosphere glow and a starfield.
 
 import * as THREE from 'three';
-import { mesh } from 'topojson-client';
-import landTopo from 'world-atlas/land-110m.json';
+import { mesh, feature } from 'topojson-client';
+import worldTopo from 'world-atlas/countries-50m.json';
 
 const DEG2RAD = Math.PI / 180;
 export const GLOBE_RADIUS = 1;
+const COUNTRIES = worldTopo.objects.countries;
 
 // Convert lat/lon to a point on the sphere. This MUST match the equirectangular
 // canvas mapping used by the heatmap (pixelX = (lon+180)/360, pixelY = (90-lat)/180)
@@ -35,11 +36,12 @@ export function vec3ToLatLon(v) {
 
 export function createBaseSphere() {
   const geo = new THREE.SphereGeometry(GLOBE_RADIUS, 96, 96);
+  // Ocean blue — land gets painted over the top by the (land-masked) heatmap.
   const mat = new THREE.MeshPhongMaterial({
-    color: 0x0c1838,
-    emissive: 0x060b1c,
-    shininess: 8,
-    specular: 0x223355,
+    color: 0x16467e,
+    emissive: 0x0a1f3e,
+    shininess: 18,
+    specular: 0x2c5a8c,
   });
   const meshObj = new THREE.Mesh(geo, mat);
   meshObj.name = 'baseSphere';
@@ -59,24 +61,98 @@ export function createAtmosphere() {
   return new THREE.Mesh(geo, mat);
 }
 
-export function createCoastlines() {
-  const lines = mesh(landTopo, landTopo.objects.land); // GeoJSON MultiLineString
+// Build a LineSegments object from a GeoJSON MultiLineString at a given radius.
+function linesFromGeo(multiLine, radius, color, opacity) {
   const positions = [];
-  for (const line of lines.coordinates) {
+  for (const line of multiLine.coordinates) {
     for (let i = 0; i < line.length - 1; i++) {
-      const a = latLonToVec3(line[i][1], line[i][0], GLOBE_RADIUS * 1.015);
-      const b = latLonToVec3(line[i + 1][1], line[i + 1][0], GLOBE_RADIUS * 1.015);
+      const a = latLonToVec3(line[i][1], line[i][0], radius);
+      const b = latLonToVec3(line[i + 1][1], line[i + 1][0], radius);
       positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  const mat = new THREE.LineBasicMaterial({
-    color: 0xeaf2ff,
-    transparent: true,
-    opacity: 0.35,
-  });
+  const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity });
   return new THREE.LineSegments(geo, mat);
+}
+
+// Coastlines (bright) + internal country borders (faint), as one group.
+export function createBorders() {
+  const group = new THREE.Group();
+  // mesh filter: a===b selects arcs touching a single polygon (i.e. coastline),
+  // a!==b selects shared arcs (i.e. borders between two countries).
+  const coast = mesh(worldTopo, COUNTRIES, (a, b) => a === b);
+  const inner = mesh(worldTopo, COUNTRIES, (a, b) => a !== b);
+  group.add(linesFromGeo(coast, GLOBE_RADIUS * 1.016, 0xeaf2ff, 0.55));
+  group.add(linesFromGeo(inner, GLOBE_RADIUS * 1.014, 0xbcd0ff, 0.22));
+  return group;
+}
+
+// ---- Land mask ------------------------------------------------------------
+// An equirectangular alpha mask (opaque on land) built by filling the merged
+// country polygons. Used to clip the heatmap to land and to test points for
+// land/ocean so emojis only land on land.
+const MASK_W = 2048;
+const MASK_H = 1024;
+let _mask = null;
+
+// Fill all land at a given horizontal pixel offset. Longitudes are "unrolled"
+// (kept continuous across the ±180° seam) so dateline-crossing countries like
+// Russia don't smear a stripe across the map; the offset (±MASK_W) draws the
+// wrapped copies so a ring sitting just past the seam still shows up.
+function fillLand(ctx, features, offsetX) {
+  ctx.beginPath();
+  for (const f of features) {
+    const g = f.geometry;
+    if (!g) continue;
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
+    for (const poly of polys) {
+      for (const ring of poly) {
+        let acc = 0;
+        ring.forEach(([lon, lat], i) => {
+          if (i === 0) {
+            acc = lon;
+          } else {
+            let d = lon - ring[i - 1][0];
+            while (d > 180) d -= 360;
+            while (d < -180) d += 360;
+            acc += d;
+          }
+          const x = ((acc + 180) / 360) * MASK_W + offsetX;
+          const y = ((90 - lat) / 180) * MASK_H;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.closePath();
+      }
+    }
+  }
+  ctx.fill('evenodd');
+}
+
+function landMask() {
+  if (_mask) return _mask;
+  const canvas = document.createElement('canvas');
+  canvas.width = MASK_W;
+  canvas.height = MASK_H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#ffffff';
+  const features = feature(worldTopo, COUNTRIES).features;
+  fillLand(ctx, features, 0);
+  fillLand(ctx, features, MASK_W); // wrapped copy (east of the seam)
+  fillLand(ctx, features, -MASK_W); // wrapped copy (west of the seam)
+  const data = ctx.getImageData(0, 0, MASK_W, MASK_H).data;
+  _mask = { canvas, data };
+  return _mask;
+}
+
+/** True if (lat, lon) falls on land (per the equirectangular land mask). */
+export function isLand(lat, lon) {
+  const { data } = landMask();
+  const x = Math.min(MASK_W - 1, Math.max(0, Math.floor(((lon + 180) / 360) * MASK_W)));
+  const y = Math.min(MASK_H - 1, Math.max(0, Math.floor(((90 - lat) / 180) * MASK_H)));
+  return data[(y * MASK_W + x) * 4 + 3] > 40;
 }
 
 export function createStars(count = 1800) {
@@ -122,7 +198,7 @@ export function createHeatmapLayer() {
   const mat = new THREE.MeshBasicMaterial({
     map: texture,
     transparent: true,
-    opacity: 0.82,
+    opacity: 0.95,
     depthWrite: false,
   });
   const meshObj = new THREE.Mesh(geo, mat);
@@ -133,6 +209,11 @@ export function createHeatmapLayer() {
     ctx.clearRect(0, 0, W, H);
     paintSet(globalPoints, 105);
     paintSet(localPoints, 30);
+    // Clip everything to land so the gradient never bleeds onto the oceans.
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(landMask().canvas, 0, 0, W, H);
+    ctx.restore();
     texture.needsUpdate = true;
   }
 

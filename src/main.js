@@ -3,29 +3,22 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
-import {
-  fetchWeather,
-  fetchLocalWeather,
-  buildGrid,
-  LON_COLS,
-  LOCAL_SPAN,
-  LOCAL_STEP,
-} from './weather.js';
+import { fetchWeather, fetchLocalWeather, buildGrid, LON_COLS } from './weather.js';
 import { applyProfile } from './comfort.js';
 import {
   createBaseSphere,
   createAtmosphere,
-  createCoastlines,
+  createBorders,
   createStars,
   createHeatmapLayer,
   createEmojiLayer,
   createLocationMarker,
+  isLand,
   latLonToVec3,
   vec3ToLatLon,
   GLOBE_RADIUS,
 } from './globe.js';
 
-const LOCAL_COLS = Math.round((LOCAL_SPAN * 2) / LOCAL_STEP) + 1;
 import { renderPresets, highlightPreset, matchPreset, toleranceWord } from './ui.js';
 import {
   t,
@@ -76,16 +69,16 @@ scene.add(world);
 
 const baseSphere = createBaseSphere();
 const atmosphere = createAtmosphere();
-const coastlines = createCoastlines();
+const borders = createBorders();
 const heatmap = createHeatmapLayer();
-const emojis = createEmojiLayer(); // coarse global emojis
-const emojisLocal = createEmojiLayer(); // dense local emojis
+const emojis = createEmojiLayer(); // coarse global emojis (zoomed out)
+const emojisLocal = createEmojiLayer(); // dense region emojis (zoomed in)
 const marker = createLocationMarker(); // "you are here" pin
 
 world.add(
   baseSphere,
   atmosphere,
-  coastlines,
+  borders,
   heatmap.mesh,
   emojis.group,
   emojisLocal.group,
@@ -104,13 +97,19 @@ let userLoc = null; // { lat, lon } once located
 let profile = { cold: 0.4, heat: 0.4 };
 let spinning = true;
 
-// Decimate a row-major grid (every other row & column) so emojis aren't a wall.
-function pickEmojiPoints(points, cols) {
-  return points.filter((_, i) => {
+// Coarse global emojis: decimate the grid (every other row & col) AND keep only
+// land points, so the zoomed-out view is a clean scatter over the continents.
+function pickGlobalEmojis(points, cols) {
+  return points.filter((p, i) => {
     const row = Math.floor(i / cols);
     const col = i % cols;
-    return row % 2 === 0 && col % 2 === 0;
+    return row % 2 === 0 && col % 2 === 0 && isLand(p.lat, p.lon);
   });
+}
+
+// Dense region emojis (revealed on zoom): every land point, no decimation.
+function pickLocalEmojis(points) {
+  return points.filter((p) => isLand(p.lat, p.lon));
 }
 
 // Recompute colours/emojis for the current profile and push to the layers.
@@ -151,7 +150,7 @@ async function loadWeather(force = false) {
   try {
     const { points, source } = await fetchWeather(grid, { force });
     rawGlobal = points;
-    emojiSubset = pickEmojiPoints(points, LON_COLS);
+    emojiSubset = pickGlobalEmojis(points, LON_COLS);
 
     // Build emoji sprites once (positions are fixed), then style for profile.
     emojis.build(applyProfile(emojiSubset, profile));
@@ -174,9 +173,10 @@ async function loadLocal(lat, lon, force = false) {
   try {
     const { points } = await fetchLocalWeather(lat, lon, { force });
     rawLocal = points;
-    localEmojiSubset = pickEmojiPoints(points, LOCAL_COLS);
+    localEmojiSubset = pickLocalEmojis(points);
     emojisLocal.build(applyProfile(localEmojiSubset, profile));
     restyle();
+    applyEmojiLOD();
   } catch (err) {
     console.warn('[GudWeather] local detail failed:', err.message);
   }
@@ -202,6 +202,7 @@ function onLocation(lat, lon) {
   marker.position.copy(latLonToVec3(lat, lon, GLOBE_RADIUS * 1.06));
   marker.visible = true;
   flyToLatLon(lat, lon);
+  focusRegion = { lat, lon };
   loadLocal(lat, lon);
 }
 
@@ -237,6 +238,46 @@ function flyToLatLon(lat, lon, distance = 1.85, duration = 1700) {
 
 function easeInOut(t) {
   return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+// ---- Zoom level-of-detail -------------------------------------------------
+// Closer than this orbit distance counts as "zoomed in": we swap the coarse
+// global emojis for the dense region layer and load region-specific detail.
+const ZOOM_DETAIL_DIST = 2.6;
+let emojiOn = true; // master emoji toggle state
+let focusRegion = null; // { lat, lon } the dense detail is currently loaded for
+const centerRay = new THREE.Raycaster();
+const CENTER = new THREE.Vector2(0, 0);
+
+function isZoomedIn() {
+  return camera.position.length() < ZOOM_DETAIL_DIST;
+}
+
+// Show coarse emojis when zoomed out, dense region emojis when zoomed in.
+function applyEmojiLOD() {
+  const zoomed = isZoomedIn();
+  emojis.group.visible = emojiOn && !zoomed;
+  emojisLocal.group.visible = emojiOn && zoomed && rawLocal.length > 0;
+}
+
+function angDist(a, b) {
+  let dlon = Math.abs(a.lon - b.lon);
+  if (dlon > 180) dlon = 360 - dlon;
+  return Math.hypot(a.lat - b.lat, dlon);
+}
+
+// When zoomed in and the view has settled, load detail for whatever region is
+// at the centre of the screen — so detail follows you anywhere, not just home.
+function refreshFocusDetail() {
+  if (!isZoomedIn()) return;
+  centerRay.setFromCamera(CENTER, camera);
+  const hit = centerRay.intersectObject(baseSphere, false)[0];
+  if (!hit) return;
+  const local = world.worldToLocal(hit.point.clone());
+  const { lat, lon } = vec3ToLatLon(local);
+  if (focusRegion && angDist(focusRegion, { lat, lon }) < 6) return; // covered
+  focusRegion = { lat, lon }; // set first so we don't re-trigger while loading
+  loadLocal(lat, lon);
 }
 
 // ---- UI wiring ------------------------------------------------------------
@@ -277,7 +318,8 @@ function onPresetPick(p) {
 renderPresets(presetsEl, onPresetPick);
 
 document.getElementById('emojiToggle').addEventListener('change', (e) => {
-  emojis.group.visible = e.target.checked;
+  emojiOn = e.target.checked;
+  applyEmojiLOD();
 });
 document.getElementById('heatToggle').addEventListener('change', (e) => {
   heatmap.mesh.visible = e.target.checked;
@@ -398,11 +440,38 @@ function fmt(v, unit) {
 }
 
 // ---- Render loop ----------------------------------------------------------
+const lastCamPos = new THREE.Vector3();
+let stillMs = 0;
+let focusChecked = false;
+let prevFrame = performance.now();
+
 function animate() {
   requestAnimationFrame(animate);
-  if (flyAnim) flyAnim(performance.now());
+  const now = performance.now();
+  const dt = now - prevFrame;
+  prevFrame = now;
+
+  if (flyAnim) flyAnim(now);
   else if (spinning) world.rotation.y += 0.0012;
   controls.update();
+
+  // Track when the camera has come to rest, then load detail for the centred
+  // region once (per resting spot). Spin keeps the world moving, so only count
+  // stillness when auto-spin is off.
+  const moved = camera.position.distanceTo(lastCamPos);
+  lastCamPos.copy(camera.position);
+  if (moved < 0.0015 && !spinning && !flyAnim) {
+    stillMs += dt;
+    if (stillMs > 550 && !focusChecked) {
+      focusChecked = true;
+      refreshFocusDetail();
+    }
+  } else {
+    stillMs = 0;
+    focusChecked = false;
+  }
+
+  applyEmojiLOD();
   updateTooltip();
   renderer.render(scene, camera);
 }
