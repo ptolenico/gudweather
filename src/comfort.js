@@ -69,6 +69,26 @@ export function scoreToCSS(score) {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
+// Inverse of the ramp: closest score for an [r,g,b] (used so the tooltip can
+// turn a sampled heatmap pixel back into a comfort score → emoji/verdict).
+const _rampLUT = [];
+for (let i = 0; i <= 200; i++) {
+  const s = -1 + i / 100;
+  _rampLUT.push([s, scoreToRGB(s)]);
+}
+export function scoreFromRGB(r, g, b) {
+  let best = 0;
+  let bestD = Infinity;
+  for (const [s, c] of _rampLUT) {
+    const d = (c[0] - r) ** 2 + (c[1] - g) ** 2 + (c[2] - b) ** 2;
+    if (d < bestD) {
+      bestD = d;
+      best = s;
+    }
+  }
+  return best;
+}
+
 // WMO weather codes -> a "what's the sky doing" emoji, used in the tooltip.
 // https://open-meteo.com/en/docs (weather_code table)
 function conditionEmoji(code, isDay = true) {

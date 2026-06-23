@@ -11,7 +11,7 @@ import {
   LOCAL_SPAN,
   LOCAL_STEP,
 } from './weather.js';
-import { applyProfile } from './comfort.js';
+import { applyProfile, comfortEmoji, comfortVerdict, scoreFromRGB } from './comfort.js';
 import {
   createBaseSphere,
   createAtmosphere,
@@ -559,12 +559,19 @@ function updateTooltip() {
     return;
   }
 
-  const [cr, cg, cb] = p.rgb;
+  // Comfort colour/emoji/verdict come from the exact rendered pixel so they
+  // always agree with the map; the readings come from the nearest station.
+  const px = heatmap.sample(lat, lon);
+  const score = px ? scoreFromRGB(px[0], px[1], px[2]) : p.score;
+  const [cr, cg, cb] = px || p.rgb;
+  const emoji = px ? comfortEmoji(score) : p.emoji;
+  const verdict = px ? comfortVerdict(score) : p.verdict;
+
   tooltip.hidden = false;
   tooltip.innerHTML = `
     <div class="tt__day">${dayName()}</div>
-    <div class="tt__head"><span class="tt__swatch" style="background:rgb(${cr},${cg},${cb})"></span><span class="tt__emoji">${p.emoji}</span> <span class="tt__sky">${p.sky}</span></div>
-    <div class="tt__verdict">${p.verdict}</div>
+    <div class="tt__head"><span class="tt__swatch" style="background:rgb(${cr},${cg},${cb})"></span><span class="tt__emoji">${emoji}</span> <span class="tt__sky">${p.sky}</span></div>
+    <div class="tt__verdict">${verdict}</div>
     <div class="tt__grid">
       <span>${t('tt.feels')}</span><b>${fmt(p.apparentTemp, '°C')}</b>
       <span>${t('tt.actual')}</span><b>${fmt(p.temp, '°C')}</b>

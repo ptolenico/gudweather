@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { mesh, feature } from 'topojson-client';
 import worldTopo from 'world-atlas/countries-50m.json';
+import { LAT_MIN, LAT_STEP, LON_COLS } from './weather.js';
 
 const DEG2RAD = Math.PI / 180;
 export const GLOBE_RADIUS = 1;
@@ -185,17 +186,17 @@ export function createStars(count = 1800) {
 }
 
 // ---- Heatmap layer --------------------------------------------------------
-// Paints soft coloured blobs onto an equirectangular canvas and wraps it round
-// a slightly-larger transparent sphere.
+// Renders the comfort field by bilinearly upscaling the regular lat/lon grid
+// (cheap: two small putImageData + scaled drawImage) and clipping to land. This
+// is a well-defined interpolation, so the tooltip can sample the exact rendered
+// pixel and always agree with what's on screen.
 export function createHeatmapLayer() {
-  // Half-resolution canvas: the field is soft, so 1024×512 looks identical to
-  // 2048×1024 but repaints ~4× faster (matters while dragging the sliders).
   const W = 1024;
   const H = 512;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -210,48 +211,112 @@ export function createHeatmapLayer() {
   const meshObj = new THREE.Mesh(geo, mat);
   meshObj.renderOrder = 1; // just above the base globe
 
-  // Paint the coarse global field, then (optionally) a denser local patch on
-  // top with smaller blobs so zoomed-in detail isn't blurred away.
+  // Reusable offscreen grid canvases (sized per call, tiny).
+  const gSmall = document.createElement('canvas');
+  const gCtx = gSmall.getContext('2d');
+  const lSmall = document.createElement('canvas');
+  const lCtx = lSmall.getContext('2d');
+  let pixels = null; // cached pixel buffer for sampling (lazy)
+
   function update(globalPoints, localPoints = []) {
     ctx.clearRect(0, 0, W, H);
-    paintSet(ctx, W, globalPoints, 52);
-    paintSet(ctx, W, localPoints, 15);
-    // Clip everything to land so the gradient never bleeds onto the oceans.
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    // Coarse global field.
+    if (globalPoints.length) {
+      const cols = LON_COLS;
+      const rows = globalPoints.length / cols;
+      fillGrid(gSmall, gCtx, globalPoints, cols, rows, true);
+      const w = gSmall.width;
+      const maxLat = LAT_MIN + (rows - 1) * LAT_STEP;
+      const yTop = ((90 - maxLat) / 180) * H;
+      const yBot = ((90 - LAT_MIN) / 180) * H;
+      ctx.drawImage(gSmall, 0, yTop, W, yBot - yTop);
+      // Extend the edge rows out to the poles so high-latitude land isn't blank.
+      ctx.drawImage(gSmall, 0, 0, w, 1, 0, 0, W, yTop);
+      ctx.drawImage(gSmall, 0, rows - 1, w, 1, 0, yBot, W, H - yBot);
+    }
+
+    // Dense local patch (a square sub-grid) drawn on top.
+    if (localPoints.length) {
+      const cols = Math.round(Math.sqrt(localPoints.length));
+      if (cols * cols === localPoints.length) {
+        let minLat = 90;
+        let maxLat = -90;
+        let minLon = 180;
+        let maxLon = -180;
+        for (const p of localPoints) {
+          if (p.lat < minLat) minLat = p.lat;
+          if (p.lat > maxLat) maxLat = p.lat;
+          if (p.lon < minLon) minLon = p.lon;
+          if (p.lon > maxLon) maxLon = p.lon;
+        }
+        if (maxLon - minLon < 180) {
+          // skip seam-crossing regions
+          fillGrid(lSmall, lCtx, localPoints, cols, cols, false);
+          const x0 = ((minLon + 180) / 360) * W;
+          const x1 = ((maxLon + 180) / 360) * W;
+          const yTop = ((90 - maxLat) / 180) * H;
+          const yBot = ((90 - minLat) / 180) * H;
+          ctx.drawImage(lSmall, x0, yTop, x1 - x0, yBot - yTop);
+        }
+      }
+    }
+
+    // Clip everything to land so the field never bleeds onto the oceans.
     ctx.save();
     ctx.globalCompositeOperation = 'destination-in';
     ctx.drawImage(landMask().canvas, 0, 0, W, H);
     ctx.restore();
     texture.needsUpdate = true;
+    pixels = null; // invalidate sample cache
   }
 
-  return { mesh: meshObj, update };
-}
-
-function paintSet(ctx, W, points, blobR) {
-  const H = W / 2;
-  for (const p of points) {
-    const x = ((p.lon + 180) / 360) * W;
-    const y = ((90 - p.lat) / 180) * H;
-    const [r, g, b] = p.rgb;
-    paintBlob(ctx, x, y, blobR, r, g, b);
-    // Wrap across the longitude seam so the edges blend.
-    if (x < blobR) paintBlob(ctx, x + W, y, blobR, r, g, b);
-    if (x > W - blobR) paintBlob(ctx, x - W, y, blobR, r, g, b);
+  // Sample the rendered colour at a lat/lon (null over ocean / unpainted).
+  function sample(lat, lon) {
+    if (!pixels) pixels = ctx.getImageData(0, 0, W, H).data;
+    const x = Math.min(W - 1, Math.max(0, Math.floor(((lon + 180) / 360) * W)));
+    const y = Math.min(H - 1, Math.max(0, Math.floor(((90 - lat) / 180) * H)));
+    const i = (y * W + x) * 4;
+    if (pixels[i + 3] < 40) return null;
+    return [pixels[i], pixels[i + 1], pixels[i + 2]];
   }
+
+  return { mesh: meshObj, update, sample };
 }
 
-function paintBlob(ctx, x, y, radius, r, g, b) {
-  const grad = ctx.createRadialGradient(x, y, 0, x, y, radius);
-  // High alpha so overlapping blobs fully cover the land (no blue base bleeding
-  // through to shift the perceived colour), while the soft edge still blends
-  // smoothly into neighbouring blobs.
-  grad.addColorStop(0, `rgba(${r},${g},${b},1)`);
-  grad.addColorStop(0.7, `rgba(${r},${g},${b},0.92)`);
-  grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
-  ctx.fill();
+// Paint a regular grid of point colours into a small canvas (row-major, south
+// row first). `wrap` repeats the first column at the right edge so the
+// equirectangular seam interpolates instead of leaving a gap.
+function fillGrid(small, sctx, points, cols, rows, wrap) {
+  const w = cols + (wrap ? 1 : 0);
+  small.width = w;
+  small.height = rows;
+  const img = sctx.createImageData(w, rows);
+  const data = img.data;
+  for (let i = 0; i < points.length; i++) {
+    const row = Math.floor(i / cols);
+    const col = i % cols;
+    const cy = rows - 1 - row; // flip so north is at the top
+    const idx = (cy * w + col) * 4;
+    const rgb = points[i].rgb;
+    data[idx] = rgb[0];
+    data[idx + 1] = rgb[1];
+    data[idx + 2] = rgb[2];
+    data[idx + 3] = 255;
+  }
+  if (wrap) {
+    for (let cy = 0; cy < rows; cy++) {
+      const src = (cy * w) * 4;
+      const dst = (cy * w + cols) * 4;
+      data[dst] = data[src];
+      data[dst + 1] = data[src + 1];
+      data[dst + 2] = data[src + 2];
+      data[dst + 3] = 255;
+    }
+  }
+  sctx.putImageData(img, 0, 0);
 }
 
 // ---- Emoji layer ----------------------------------------------------------
