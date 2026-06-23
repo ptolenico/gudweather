@@ -62,12 +62,6 @@
             </div>
           </div>
 
-          <div class="toggles">
-            <label class="toggle"><input type="checkbox" id="emojiToggle" checked /> <span data-i18n="toggle.emojis">😎 Emojis</span></label>
-            <label class="toggle"><input type="checkbox" id="heatToggle" checked /> <span data-i18n="toggle.heatmap">🌡️ Heatmap</span></label>
-            <label class="toggle"><input type="checkbox" id="spinToggle" checked /> <span data-i18n="toggle.spin">🔄 Spin</span></label>
-          </div>
-
           <div class="actions">
             <button class="btn btn--ghost" id="locate" data-i18n="btn.locate">📍 Fly to me</button>
             <button class="btn refresh" id="refresh" data-i18n="btn.refresh">🔁 Refresh</button>
@@ -76,11 +70,20 @@
         </section>
       </aside>
 
-      <!-- Prominent spin pause/play -->
-      <button class="spinbtn spinbtn--on" id="spinBtn" title="Pause / resume rotation">
-        <span class="spinbtn__icon">⏸</span>
-        <span class="spinbtn__label">Pause spin</span>
-      </button>
+      <!-- Reopen the panel after it's hidden -->
+      <button class="panel__show" id="panelShow" title="Show controls" hidden>⚙️</button>
+
+      <!-- Floating map toggles -->
+      <div class="floatbtns">
+        <button class="fbtn fbtn--on" id="spinBtn" title="Pause / resume rotation">
+          <span class="fbtn__icon">⏸</span>
+          <span class="fbtn__label">Pause spin</span>
+        </button>
+        <button class="fbtn fbtn--on" id="emojiBtn" title="Show / hide emojis">
+          <span class="fbtn__icon">😎</span>
+          <span class="fbtn__label" data-i18n="btn.emojis">Emojis</span>
+        </button>
+      </div>
 
       <!-- Legend -->
       <footer class="legend" id="legend">

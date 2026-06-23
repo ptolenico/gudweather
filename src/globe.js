@@ -85,8 +85,11 @@ export function createBorders() {
   // a!==b selects shared arcs (i.e. borders between two countries).
   const coast = mesh(worldTopo, COUNTRIES, (a, b) => a === b);
   const inner = mesh(worldTopo, COUNTRIES, (a, b) => a !== b);
-  group.add(linesFromGeo(coast, GLOBE_RADIUS * 1.02, 0x06121f, 0.9));
-  group.add(linesFromGeo(inner, GLOBE_RADIUS * 1.018, 0x0a1c30, 0.55));
+  const coastLine = linesFromGeo(coast, GLOBE_RADIUS * 1.02, 0x06121f, 0.9);
+  const innerLine = linesFromGeo(inner, GLOBE_RADIUS * 1.018, 0x0a1c30, 0.55);
+  coastLine.renderOrder = 2;
+  innerLine.renderOrder = 2;
+  group.add(coastLine, innerLine);
   return group;
 }
 
@@ -94,8 +97,8 @@ export function createBorders() {
 // An equirectangular alpha mask (opaque on land) built by filling the merged
 // country polygons. Used to clip the heatmap to land and to test points for
 // land/ocean so emojis only land on land.
-const MASK_W = 2048;
-const MASK_H = 1024;
+const MASK_W = 1024;
+const MASK_H = 512;
 let _mask = null;
 
 // Fill all land at a given horizontal pixel offset. Longitudes are "unrolled"
@@ -185,8 +188,10 @@ export function createStars(count = 1800) {
 // Paints soft coloured blobs onto an equirectangular canvas and wraps it round
 // a slightly-larger transparent sphere.
 export function createHeatmapLayer() {
-  const W = 2048;
-  const H = 1024;
+  // Half-resolution canvas: the field is soft, so 1024×512 looks identical to
+  // 2048×1024 but repaints ~4× faster (matters while dragging the sliders).
+  const W = 1024;
+  const H = 512;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -203,13 +208,14 @@ export function createHeatmapLayer() {
     depthWrite: false,
   });
   const meshObj = new THREE.Mesh(geo, mat);
+  meshObj.renderOrder = 1; // just above the base globe
 
   // Paint the coarse global field, then (optionally) a denser local patch on
   // top with smaller blobs so zoomed-in detail isn't blurred away.
   function update(globalPoints, localPoints = []) {
     ctx.clearRect(0, 0, W, H);
-    paintSet(globalPoints, 105);
-    paintSet(localPoints, 30);
+    paintSet(ctx, W, globalPoints, 52);
+    paintSet(ctx, W, localPoints, 15);
     // Clip everything to land so the gradient never bleeds onto the oceans.
     ctx.save();
     ctx.globalCompositeOperation = 'destination-in';
@@ -218,19 +224,20 @@ export function createHeatmapLayer() {
     texture.needsUpdate = true;
   }
 
-  function paintSet(points, blobR) {
-    for (const p of points) {
-      const x = ((p.lon + 180) / 360) * W;
-      const y = ((90 - p.lat) / 180) * H;
-      const [r, g, b] = p.rgb;
-      paintBlob(ctx, x, y, blobR, r, g, b);
-      // Wrap across the longitude seam so the edges blend.
-      if (x < blobR) paintBlob(ctx, x + W, y, blobR, r, g, b);
-      if (x > W - blobR) paintBlob(ctx, x - W, y, blobR, r, g, b);
-    }
-  }
-
   return { mesh: meshObj, update };
+}
+
+function paintSet(ctx, W, points, blobR) {
+  const H = W / 2;
+  for (const p of points) {
+    const x = ((p.lon + 180) / 360) * W;
+    const y = ((90 - p.lat) / 180) * H;
+    const [r, g, b] = p.rgb;
+    paintBlob(ctx, x, y, blobR, r, g, b);
+    // Wrap across the longitude seam so the edges blend.
+    if (x < blobR) paintBlob(ctx, x + W, y, blobR, r, g, b);
+    if (x > W - blobR) paintBlob(ctx, x - W, y, blobR, r, g, b);
+  }
 }
 
 function paintBlob(ctx, x, y, radius, r, g, b) {
@@ -245,64 +252,63 @@ function paintBlob(ctx, x, y, radius, r, g, b) {
 }
 
 // ---- Emoji layer ----------------------------------------------------------
-// One sprite per (decimated) grid point. Textures are cached per glyph.
+// Sprites are pooled and reused (glyph textures cached) so re-laying-out the
+// grid on zoom/profile changes doesn't churn GPU objects — keeps it snappy.
+const _glyphCache = new Map();
+function emojiTexture(char) {
+  if (_glyphCache.has(char)) return _glyphCache.get(char);
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.font = `${size * 0.78}px serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(char, size / 2, size / 2 + size * 0.06);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  _glyphCache.set(char, tex);
+  return tex;
+}
+
 export function createEmojiLayer() {
   const group = new THREE.Group();
-  const cache = new Map();
-  let sprites = []; // { sprite, lat, lon }
+  const pool = [];
+  let count = 0;
+  let curScale = 0.03;
 
-  function emojiTexture(char) {
-    if (cache.has(char)) return cache.get(char);
-    const size = 128;
-    const c = document.createElement('canvas');
-    c.width = c.height = size;
-    const ctx = c.getContext('2d');
-    ctx.font = `${size * 0.78}px serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(char, size / 2, size / 2 + size * 0.06);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    cache.set(char, tex);
-    return tex;
-  }
-
-  // Create sprites for a fixed set of points (call once).
-  function build(points) {
-    group.clear();
-    sprites = points.map((p) => {
-      const mat = new THREE.SpriteMaterial({
-        map: emojiTexture(p.emoji),
-        transparent: true,
-        depthWrite: false,
-        depthTest: true,
-      });
-      const sprite = new THREE.Sprite(mat);
-      sprite.position.copy(latLonToVec3(p.lat, p.lon, GLOBE_RADIUS * 1.05));
-      sprite.scale.setScalar(0.062);
+  function ensure(n) {
+    while (pool.length < n) {
+      const sprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ transparent: true, depthWrite: false, depthTest: true })
+      );
+      sprite.renderOrder = 5; // emojis on top (per requested draw order)
       group.add(sprite);
-      return { sprite, lat: p.lat, lon: p.lon };
-    });
-  }
-
-  // Swap glyphs in place when the profile changes.
-  function update(points) {
-    if (points.length !== sprites.length) {
-      build(points);
-      return;
+      pool.push(sprite);
     }
-    points.forEach((p, i) => {
-      sprites[i].sprite.material.map = emojiTexture(p.emoji);
-      sprites[i].sprite.material.needsUpdate = true;
-    });
   }
 
-  // Uniform world-space size; main.js scales this with zoom for steady on-screen size.
+  // Lay out / restyle a set of points, reusing pooled sprites.
+  function set(points) {
+    ensure(points.length);
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      const s = pool[i];
+      s.position.copy(latLonToVec3(p.lat, p.lon, GLOBE_RADIUS * 1.05));
+      s.material.map = emojiTexture(p.emoji);
+      s.scale.setScalar(curScale);
+      s.visible = true;
+    }
+    for (let i = points.length; i < count; i++) pool[i].visible = false;
+    count = points.length;
+  }
+
   function setScale(s) {
-    for (const o of sprites) o.sprite.scale.setScalar(s);
+    curScale = s;
+    for (let i = 0; i < count; i++) pool[i].scale.setScalar(s);
   }
 
-  return { group, build, update, setScale };
+  return { group, build: set, update: set, setScale };
 }
 
 // ---- City labels ----------------------------------------------------------
@@ -361,7 +367,7 @@ export function createCityLayer() {
       sprite.position.copy(latLonToVec3(ct.lat, ct.lon, GLOBE_RADIUS * 1.03));
       sprite.scale.set(scale * aspect, scale, 1);
       sprite.userData.aspect = aspect;
-      sprite.renderOrder = 900;
+      sprite.renderOrder = 4; // labels under emojis, above the dot
       group.add(sprite);
       return sprite;
     });
@@ -415,6 +421,6 @@ export function createLocationMarker() {
   });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.setScalar(0.03);
-  sprite.renderOrder = 950;
+  sprite.renderOrder = 3; // blue dot above weather, below labels
   return sprite;
 }

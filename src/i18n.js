@@ -65,6 +65,7 @@ const STRINGS = {
     'day.after': 'Day after',
     'spin.pause': 'Pause spin',
     'spin.play': 'Spin',
+    'btn.emojis': 'Emojis',
   },
 
   es: {
@@ -123,6 +124,7 @@ const STRINGS = {
     'day.after': 'Pasado',
     'spin.pause': 'Pausar giro',
     'spin.play': 'Girar',
+    'btn.emojis': 'Emojis',
   },
 
   fr: {
@@ -181,6 +183,7 @@ const STRINGS = {
     'day.after': 'Après-demain',
     'spin.pause': 'Pause',
     'spin.play': 'Rotation',
+    'btn.emojis': 'Émojis',
   },
 
   de: {
@@ -239,6 +242,7 @@ const STRINGS = {
     'day.after': 'Übermorgen',
     'spin.pause': 'Pause',
     'spin.play': 'Drehen',
+    'btn.emojis': 'Emojis',
   },
 
   ru: {
@@ -297,6 +301,7 @@ const STRINGS = {
     'day.after': 'Послезавтра',
     'spin.pause': 'Пауза',
     'spin.play': 'Вращать',
+    'btn.emojis': 'Эмодзи',
   },
 
   zh: {
@@ -355,6 +360,7 @@ const STRINGS = {
     'day.after': '后天',
     'spin.pause': '暂停',
     'spin.play': '旋转',
+    'btn.emojis': '表情',
   },
 };
 

@@ -253,29 +253,10 @@ body {
 }
 
 /* toggles */
-.toggles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  margin-bottom: 16px;
-}
-.toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.toggle input {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
 .actions {
   display: flex;
   gap: 8px;
+  margin-top: 16px;
 }
 .btn {
   flex: 1;
@@ -357,11 +338,16 @@ body {
   color: #1a1030;
 }
 
-/* ---- Prominent spin pause/play button ---- */
-.spinbtn {
+/* ---- Floating map toggle buttons (spin / emojis) ---- */
+.floatbtns {
   position: absolute;
   left: 18px;
   bottom: 18px;
+  display: flex;
+  gap: 8px;
+  z-index: 6;
+}
+.fbtn {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -375,22 +361,46 @@ body {
   font-size: 14px;
   font-weight: 800;
   cursor: pointer;
-  z-index: 6;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  transition: transform 0.12s, filter 0.15s, background 0.15s;
+  transition: transform 0.12s, filter 0.15s, background 0.15s, opacity 0.15s;
 }
-.spinbtn:hover {
+.fbtn:hover {
   transform: translateY(-2px);
   filter: brightness(1.1);
 }
-.spinbtn__icon {
+.fbtn__icon {
   font-size: 16px;
   line-height: 1;
 }
-.spinbtn--on {
+.fbtn--on {
   background: linear-gradient(90deg, var(--accent), var(--accent2));
   color: #1a1030;
   border-color: transparent;
+}
+.fbtn:not(.fbtn--on) {
+  opacity: 0.72; /* dim when inactive */
+}
+
+/* Reopen button shown after the panel is hidden */
+.panel__show {
+  position: absolute;
+  top: 18px;
+  left: 20px;
+  width: 46px;
+  height: 46px;
+  border: 1.5px solid var(--panel-edge);
+  background: var(--panel);
+  backdrop-filter: blur(14px);
+  color: var(--text);
+  border-radius: 14px;
+  font-size: 22px;
+  cursor: pointer;
+  z-index: 7;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  transition: transform 0.15s;
+}
+.panel__show:hover {
+  transform: rotate(45deg) scale(1.05);
 }
 
 /* ---- Legend ---- */
@@ -512,12 +522,14 @@ body {
     width: calc(100vw - 32px);
   }
   .legend {
-    bottom: 76px; /* clear the spin button */
+    bottom: 76px; /* clear the floating buttons */
     padding: 8px 12px;
   }
-  .spinbtn {
+  .floatbtns {
     left: 12px;
     bottom: 14px;
+  }
+  .fbtn {
     padding: 8px 13px;
     font-size: 13px;
   }

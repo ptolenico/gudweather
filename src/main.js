@@ -54,7 +54,7 @@ scene.background = new THREE.Color(0x070b1c);
 const camera = new THREE.PerspectiveCamera(
   45,
   window.innerWidth / window.innerHeight,
-  0.1,
+  0.01, // small near plane so close zoom doesn't clip through the globe
   100
 );
 camera.position.set(0, 0.6, 3.2);
@@ -63,7 +63,7 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.rotateSpeed = 0.6;
-controls.minDistance = 1.08; // allow zooming right down to street/city level
+controls.minDistance = 1.12; // allow close zoom, but stay outside the surface
 controls.maxDistance = 6;
 controls.enablePan = false;
 controls.zoomSpeed = 0.6;
@@ -306,9 +306,11 @@ function applyZoomLOD() {
   emojisLocal.setScale(emScale);
   marker.scale.setScalar(clamp(dist * 0.012, 0.011, 0.02));
 
-  emojis.group.visible = emojiOn && !zoomed;
+  // Prefer the dense region layer when zoomed in; fall back to the coarse
+  // global emojis when zoomed out or while the region detail is still loading.
   const showLocal = emojiOn && zoomed && rawLocal.length > 0;
   emojisLocal.group.visible = showLocal;
+  emojis.group.visible = emojiOn && !showLocal;
 
   // Graduate region emoji density as zoom changes.
   if (showLocal) {
@@ -316,7 +318,6 @@ function applyZoomLOD() {
     if (s !== localStride) {
       localStride = s;
       rebuildLocalEmojis();
-      emojisLocal.update(applyProfile(localEmojiSubset, profile, dayIndex));
       emojisLocal.setScale(emScale);
     }
   }
@@ -335,9 +336,9 @@ function updateCities(dist) {
     cityKey = '';
     return;
   }
-  const cityScale = clamp(dist * 0.0075, 0.006, 0.012);
+  const cityScale = clamp(dist * 0.004, 0.0035, 0.0065);
   const radius = clamp((dist - 1.0) * 14, 2.5, 9);
-  const minSep = clamp(radius * 0.6, 2.5, 6); // keep labels spaced apart
+  const minSep = clamp(radius * 0.7, 2.2, 6); // keep labels spaced apart
   const key = `${focusRegion.lat.toFixed(1)},${focusRegion.lon.toFixed(1)},${radius.toFixed(0)}`;
   if (key === cityKey) {
     cities.setScale(cityScale);
@@ -422,31 +423,38 @@ function onPresetPick(p) {
 }
 renderPresets(presetsEl, onPresetPick);
 
-document.getElementById('emojiToggle').addEventListener('change', (e) => {
-  emojiOn = e.target.checked;
-  applyZoomLOD();
-});
-document.getElementById('heatToggle').addEventListener('change', (e) => {
-  heatmap.mesh.visible = e.target.checked;
-});
 document.getElementById('refresh').addEventListener('click', () => loadWeather(true));
 document.getElementById('locate').addEventListener('click', requestLocation);
 
-// ---- Spin control (panel toggle + prominent floating button stay in sync) --
-const spinToggle = document.getElementById('spinToggle');
+// ---- Floating toggles: spin + emojis (heatmap is always on) ----------------
 const spinBtn = document.getElementById('spinBtn');
+const emojiBtn = document.getElementById('emojiBtn');
 
 function setSpinning(on) {
   spinning = on;
-  spinToggle.checked = on;
-  spinBtn.classList.toggle('spinbtn--on', on);
-  spinBtn.querySelector('.spinbtn__icon').textContent = on ? '⏸' : '▶';
-  spinBtn.querySelector('.spinbtn__label').textContent = on
-    ? t('spin.pause')
-    : t('spin.play');
+  spinBtn.classList.toggle('fbtn--on', on);
+  spinBtn.querySelector('.fbtn__icon').textContent = on ? '⏸' : '▶';
+  spinBtn.querySelector('.fbtn__label').textContent = on ? t('spin.pause') : t('spin.play');
 }
-spinToggle.addEventListener('change', (e) => setSpinning(e.target.checked));
+function setEmojis(on) {
+  emojiOn = on;
+  emojiBtn.classList.toggle('fbtn--on', on);
+  applyZoomLOD();
+}
 spinBtn.addEventListener('click', () => setSpinning(!spinning));
+emojiBtn.addEventListener('click', () => setEmojis(!emojiOn));
+
+// ---- Hide / show the control panel ----------------------------------------
+const panel = document.getElementById('panel');
+const panelShow = document.getElementById('panelShow');
+document.getElementById('panelToggle').addEventListener('click', () => {
+  panel.classList.add('panel--collapsed');
+  panelShow.hidden = false;
+});
+panelShow.addEventListener('click', () => {
+  panel.classList.remove('panel--collapsed');
+  panelShow.hidden = true;
+});
 
 // ---- Forecast day selector ------------------------------------------------
 const forecastEl = document.getElementById('forecast');
@@ -461,10 +469,6 @@ forecastEl.addEventListener('click', (e) => {
     rebuildLocalEmojis();
     restyle();
   }
-});
-
-document.getElementById('panelToggle').addEventListener('click', () => {
-  document.getElementById('panel').classList.toggle('panel--collapsed');
 });
 
 // ---- Language switcher ----------------------------------------------------
