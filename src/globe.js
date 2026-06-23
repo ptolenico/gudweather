@@ -204,7 +204,7 @@ export function createHeatmapLayer() {
   const mat = new THREE.MeshBasicMaterial({
     map: texture,
     transparent: true,
-    opacity: 0.95,
+    opacity: 1, // land colours stay true; ocean is transparent (clipped out)
     depthWrite: false,
   });
   const meshObj = new THREE.Mesh(geo, mat);
@@ -242,8 +242,11 @@ function paintSet(ctx, W, points, blobR) {
 
 function paintBlob(ctx, x, y, radius, r, g, b) {
   const grad = ctx.createRadialGradient(x, y, 0, x, y, radius);
-  grad.addColorStop(0, `rgba(${r},${g},${b},0.95)`);
-  grad.addColorStop(0.6, `rgba(${r},${g},${b},0.55)`);
+  // High alpha so overlapping blobs fully cover the land (no blue base bleeding
+  // through to shift the perceived colour), while the soft edge still blends
+  // smoothly into neighbouring blobs.
+  grad.addColorStop(0, `rgba(${r},${g},${b},1)`);
+  grad.addColorStop(0.7, `rgba(${r},${g},${b},0.92)`);
   grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
   ctx.fillStyle = grad;
   ctx.beginPath();
@@ -270,6 +273,9 @@ function emojiTexture(char) {
   _glyphCache.set(char, tex);
   return tex;
 }
+
+// Pre-generate the comfort glyphs once up front so the first layout is instant.
+['🥶', '❄️', '🧥', '😎', '😅', '🥵', '🔥'].forEach(emojiTexture);
 
 export function createEmojiLayer() {
   const group = new THREE.Group();

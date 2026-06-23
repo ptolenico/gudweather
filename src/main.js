@@ -559,10 +559,11 @@ function updateTooltip() {
     return;
   }
 
+  const [cr, cg, cb] = p.rgb;
   tooltip.hidden = false;
   tooltip.innerHTML = `
     <div class="tt__day">${dayName()}</div>
-    <div class="tt__head"><span class="tt__emoji">${p.emoji}</span> <span class="tt__sky">${p.sky}</span></div>
+    <div class="tt__head"><span class="tt__swatch" style="background:rgb(${cr},${cg},${cb})"></span><span class="tt__emoji">${p.emoji}</span> <span class="tt__sky">${p.sky}</span></div>
     <div class="tt__verdict">${p.verdict}</div>
     <div class="tt__grid">
       <span>${t('tt.feels')}</span><b>${fmt(p.apparentTemp, '°C')}</b>
@@ -613,7 +614,7 @@ function animate() {
   lastCamPos.copy(camera.position);
   if (moved < 0.0015 && !spinning && !flyAnim) {
     stillMs += dt;
-    if (stillMs > 550 && !focusChecked) {
+    if (stillMs > 280 && !focusChecked) {
       focusChecked = true;
       refreshFocusDetail();
     }

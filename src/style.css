@@ -466,6 +466,13 @@ body {
   gap: 8px;
   align-items: center;
 }
+.tt__swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid rgba(255, 255, 255, 0.5);
+  flex: none;
+}
 .tt__verdict {
   color: var(--accent);
   font-weight: 700;
