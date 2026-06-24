@@ -383,22 +383,67 @@ export function createEmojiLayer() {
 }
 
 // ---- City labels ----------------------------------------------------------
-// Pill-shaped name labels revealed when zoomed in close. Built on demand from
-// whatever cities fall in view; textures cached per name.
+// Each city is drawn as a small dot at its exact location with the name label
+// floating just up-and-to-the-right of the dot (so the label never sits on top
+// of the place it names). Dots and labels are pooled & reused so re-selecting
+// the visible set as you pan/zoom doesn't churn GPU objects.
+
+// A small round "city dot": gold ringed pip for capitals, a plain cyan-white
+// pip for everything else.
+function cityDotTexture(cap) {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  const cx = size / 2;
+  const cy = size / 2;
+  // soft dark halo so the dot reads over any heatmap colour
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.34, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(6,12,24,0.55)';
+  ctx.fill();
+  if (cap) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.26, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.18, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffcc33'; // gold core marks a capital
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#eaf4ff';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.12, 0, Math.PI * 2);
+    ctx.fillStyle = '#3aa0ff';
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function createCityLayer() {
   const group = new THREE.Group();
-  const cache = new Map();
-  let sprites = [];
+  const cache = new Map(); // label textures keyed by name
+  const dotTex = cityDotTexture(false);
+  const capDotTex = cityDotTexture(true);
+  const dots = [];
+  const labels = [];
+  let count = 0;
+  const _dir = new THREE.Vector3();
 
-  function labelTexture(name, cap) {
-    const text = (cap ? '★ ' : '') + name;
-    if (cache.has(text)) return cache.get(text);
+  function labelTexture(name) {
+    if (cache.has(name)) return cache.get(name);
     const fs = 34;
     const padX = 13;
     const padY = 8;
     const measure = document.createElement('canvas').getContext('2d');
     measure.font = `700 ${fs}px system-ui, sans-serif`;
-    const w = Math.ceil(measure.measureText(text).width) + padX * 2;
+    const w = Math.ceil(measure.measureText(name).width) + padX * 2;
     const h = fs + padY * 2;
     const c = document.createElement('canvas');
     c.width = w;
@@ -414,41 +459,86 @@ export function createCityLayer() {
     ctx.fillStyle = '#ffffff';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillText(text, padX, h / 2 + 1);
+    ctx.fillText(name, padX, h / 2 + 1);
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.minFilter = THREE.LinearFilter;
     const entry = { tex, aspect: w / h };
-    cache.set(text, entry);
+    cache.set(name, entry);
     return entry;
   }
 
-  // cities: [{ n, lat, lon, cap }]; scale = label height in world units.
-  function update(cities, scale) {
-    group.clear();
-    sprites = cities.map((ct) => {
-      const { tex, aspect } = labelTexture(ct.n, ct.cap);
-      const mat = new THREE.SpriteMaterial({
-        map: tex,
-        transparent: true,
-        depthTest: false,
-        depthWrite: false,
-      });
-      const sprite = new THREE.Sprite(mat);
-      sprite.position.copy(latLonToVec3(ct.lat, ct.lon, GLOBE_RADIUS * 1.03));
-      sprite.scale.set(scale * aspect, scale, 1);
-      sprite.userData.aspect = aspect;
-      sprite.renderOrder = 4; // labels under emojis, above the dot
-      group.add(sprite);
-      return sprite;
-    });
+  function ensure(n) {
+    while (dots.length < n) {
+      const dot = new THREE.Sprite(
+        new THREE.SpriteMaterial({ transparent: true, depthTest: false, depthWrite: false })
+      );
+      dot.renderOrder = 6;
+      group.add(dot);
+      dots.push(dot);
+
+      const label = new THREE.Sprite(
+        new THREE.SpriteMaterial({ transparent: true, depthTest: false, depthWrite: false })
+      );
+      label.renderOrder = 7; // labels paint above their dots
+      group.add(label);
+      labels.push(label);
+    }
   }
 
-  function setScale(scale) {
-    for (const sp of sprites) sp.scale.set(scale * sp.userData.aspect, scale, 1);
+  // cities: [{ n, lat, lon, cap }]; lScale = label height, dScale = dot size,
+  // both in world units.
+  function update(cities, lScale, dScale) {
+    ensure(cities.length);
+    for (let i = 0; i < cities.length; i++) {
+      const ct = cities[i];
+      const pos = latLonToVec3(ct.lat, ct.lon, GLOBE_RADIUS * 1.035);
+
+      const dot = dots[i];
+      dot.position.copy(pos);
+      dot.material.map = ct.cap ? capDotTex : dotTex;
+      const capF = ct.cap ? 1.3 : 1;
+      dot.userData.capF = capF;
+      dot.scale.setScalar(dScale * capF);
+      dot.visible = true;
+
+      const { tex, aspect } = labelTexture(ct.n);
+      const label = labels[i];
+      label.position.copy(pos);
+      label.material.map = tex;
+      label.userData.aspect = aspect;
+      label.scale.set(lScale * aspect, lScale, 1);
+      // Anchor the label's lower-left near the dot, then nudge it up and to the
+      // right by a name-length-independent gap (centre offsets are fractions of
+      // the sprite's own size, so divide the x-gap by the aspect ratio).
+      label.center.set(-0.55 / aspect, -0.35);
+      label.visible = true;
+    }
+    for (let i = cities.length; i < count; i++) {
+      dots[i].visible = false;
+      labels[i].visible = false;
+    }
+    count = cities.length;
   }
 
-  return { group, update, setScale };
+  function setScale(lScale, dScale) {
+    for (let i = 0; i < count; i++) {
+      dots[i].scale.setScalar(dScale * dots[i].userData.capF);
+      labels[i].scale.set(lScale * labels[i].userData.aspect, lScale, 1);
+    }
+  }
+
+  // Hide the dot/label pairs that have rotated onto the far side of the globe.
+  function cull(camDir, worldQuat, threshold) {
+    for (let i = 0; i < count; i++) {
+      _dir.copy(dots[i].position).applyQuaternion(worldQuat).normalize();
+      const vis = _dir.dot(camDir) > threshold;
+      dots[i].visible = vis;
+      labels[i].visible = vis;
+    }
+  }
+
+  return { group, update, setScale, cull };
 }
 
 function roundRect(ctx, x, y, w, h, r) {

@@ -6,8 +6,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   fetchWeather,
   fetchLocalWeather,
+  syntheticWeather,
   buildGrid,
-  LON_COLS,
   LOCAL_SPAN,
   LOCAL_STEP,
 } from './weather.js';
@@ -114,14 +114,11 @@ let spinning = true;
 let dayIndex = 0; // forecast day: 0 today, 1 tomorrow, 2 day after
 let localStride = 3; // current decimation of the local emoji grid (zoom-driven)
 
-// Coarse global emojis: decimate the grid (every other row & col) AND keep only
-// land points, so the zoomed-out view is a clean scatter over the continents.
-function pickGlobalEmojis(points, cols) {
-  return points.filter((p, i) => {
-    const row = Math.floor(i / cols);
-    const col = i % cols;
-    return row % 2 === 0 && col % 2 === 0 && isLand(p.lat, p.lon);
-  });
+// Global emojis: keep every land grid point so the zoomed-out planet always has
+// a generous, even scatter of comfort faces (decimating it left far-out views
+// looking sparse). Center-clearing + constant on-screen sizing keep it readable.
+function pickGlobalEmojis(points) {
+  return points.filter((p) => isLand(p.lat, p.lon));
 }
 
 // Region emojis: keep land points on a grid decimated by `stride` (smaller
@@ -165,6 +162,7 @@ function renderDataSource(source) {
   lastSource = source;
   if (!source) return;
   dataSourceEl.innerHTML = {
+    loading: t('src.loading'),
     live: t('src.live'),
     cache: t('src.live') + t('src.cached'),
     demo: t('src.demo'),
@@ -172,13 +170,29 @@ function renderDataSource(source) {
   }[source];
 }
 
+// Paint the globe immediately with a synthetic climate so the heatmap + emojis
+// are there the instant the page opens, instead of waiting on the network. The
+// real data quietly replaces it the moment loadWeather() resolves.
+function firstPaint() {
+  rawGlobal = syntheticWeather(grid);
+  emojiSubset = pickGlobalEmojis(rawGlobal);
+  emojis.build(applyProfile(emojiSubset, profile, dayIndex));
+  restyle();
+  loader.hidden = true;
+}
+
 async function loadWeather(force = false) {
-  loader.hidden = false;
-  loader.querySelector('.loader__text').textContent = t('loader');
+  // The globe is already painted (firstPaint / previous data), so we never blank
+  // it behind the full-screen loader — just show a tiny "updating…" note.
+  if (!rawGlobal.length) {
+    loader.hidden = false;
+    loader.querySelector('.loader__text').textContent = t('loader');
+  }
+  renderDataSource('loading');
   try {
     const { points, source } = await fetchWeather(grid, { force });
     rawGlobal = points;
-    emojiSubset = pickGlobalEmojis(points, LON_COLS);
+    emojiSubset = pickGlobalEmojis(points);
 
     // Build emoji sprites once (positions are fixed), then style for profile.
     emojis.build(applyProfile(emojiSubset, profile, dayIndex));
@@ -268,12 +282,29 @@ function easeInOut(t) {
 // Closer than this orbit distance counts as "zoomed in": we swap the coarse
 // global emojis for the dense region layer and load region-specific detail.
 const ZOOM_DETAIL_DIST = 2.6;
-const CITY_DIST = 1.55; // show city labels only when fairly close
+// Reveal city dots + labels as soon as the user starts zooming in (this is also
+// where auto-spin pauses, so labels never smear past on a spinning globe).
+const LABELS_DIST = ZOOM_DETAIL_DIST;
 let emojiOn = true; // master emoji toggle state
 let focusRegion = null; // { lat, lon } the dense detail is currently loaded for
-let cityKey = ''; // guards rebuilding city labels every frame
+let cityKey = ''; // guards re-selecting city labels every frame
 const centerRay = new THREE.Raycaster();
 const CENTER = new THREE.Vector2(0, 0);
+const _cdir = new THREE.Vector3(); // scratch: a city's world-space direction
+const _ndc = new THREE.Vector3(); // scratch: a sprite projected to clip space
+const _invWorld = new THREE.Quaternion(); // scratch: inverse of the world spin
+
+// Cities ranked by importance once, up front. CITIES is population-sorted, so a
+// city's index is its population rank; capitals get a big rank "bonus" so the
+// world's capitals always surface first and regional cities fill in as you zoom.
+const CAP_BONUS = 220;
+const RANKED_CITIES = CITIES.map((c, i) => ({
+  n: c[0],
+  lat: c[1],
+  lon: c[2],
+  cap: !!c[3],
+  imp: i - (c[3] ? CAP_BONUS : 0),
+})).sort((a, b) => a.imp - b.imp);
 
 function isZoomedIn() {
   return camera.position.length() < ZOOM_DETAIL_DIST;
@@ -281,6 +312,10 @@ function isZoomedIn() {
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
 }
 
 // Desired local-grid stride for a given orbit distance. Up close the visible
@@ -294,7 +329,7 @@ function strideFor(dist) {
 
 // One place that reconciles every zoom-dependent layer each frame: which emoji
 // layer is visible, how big sprites are (steady on-screen size), the region
-// emoji density, and the city labels.
+// emoji density, centre-clearing and the city labels.
 function applyZoomLOD() {
   const dist = camera.position.length();
   const zoomed = isZoomedIn();
@@ -322,48 +357,80 @@ function applyZoomLOD() {
     }
   }
 
+  // Keep the centre of the view clear so the globe under your gaze is readable.
+  if (emojis.group.visible) clearCenterEmojis(emojis);
+  if (emojisLocal.group.visible) clearCenterEmojis(emojisLocal);
+
   updateCities(dist);
-  cullCities();
 }
 
-// Pick the cities inside the focused region and (re)build labels when the
-// region or zoom level meaningfully changes. Labels are kept apart by a minimum
-// angular separation (biggest city wins) so they don't pile on top of each other.
+// Fade emojis that sit near the centre of the screen so whatever you're looking
+// at is never hidden behind a face. A smooth ramp avoids any popping as you pan.
+const CLEAR_IN = 0.13; // within this NDC radius of centre: fully cleared
+const CLEAR_OUT = 0.27; // beyond this: fully opaque
+function clearCenterEmojis(layer) {
+  for (const s of layer.group.children) {
+    if (!s.visible) continue;
+    _ndc.copy(s.position).applyQuaternion(world.quaternion).project(camera);
+    const r = Math.hypot(_ndc.x, _ndc.y);
+    s.material.opacity = clamp((r - CLEAR_IN) / (CLEAR_OUT - CLEAR_IN), 0, 1);
+  }
+}
+
+// The lat/lon at the centre of the screen (the point on the globe the camera
+// faces), in the globe's own un-spun frame.
+function viewCenterLatLon() {
+  _invWorld.copy(world.quaternion).invert();
+  _cdir.copy(camera.position).normalize().applyQuaternion(_invWorld);
+  return vec3ToLatLon(_cdir);
+}
+
+// Choose which city dots + labels to show for the current view. Capitals rank
+// first (so they're always shown), regional cities fill in as you zoom; labels
+// are kept apart by a minimum angular separation so they never pile up. Driven
+// by the centre of the view, so labels follow you anywhere — not just "home".
 function updateCities(dist) {
-  const show = dist < CITY_DIST && focusRegion;
-  cities.group.visible = !!show;
-  if (!show) {
+  if (dist >= LABELS_DIST) {
+    cities.group.visible = false;
     cityKey = '';
     return;
   }
-  const cityScale = clamp(dist * 0.004, 0.0035, 0.0065);
-  const radius = clamp((dist - 1.0) * 14, 2.5, 9);
-  const minSep = clamp(radius * 0.7, 2.2, 6); // keep labels spaced apart
-  const key = `${focusRegion.lat.toFixed(1)},${focusRegion.lon.toFixed(1)},${radius.toFixed(0)}`;
-  if (key === cityKey) {
-    cities.setScale(cityScale);
-    return;
-  }
-  cityKey = key;
-  const sel = [];
-  for (const c of CITIES) {
-    const pos = { lat: c[1], lon: c[2] };
-    if (angDist(focusRegion, pos) > radius) continue;
-    if (sel.some((s) => angDist(s, pos) < minSep)) continue; // too close to a kept label
-    sel.push({ n: c[0], lat: c[1], lon: c[2], cap: c[3] });
-    if (sel.length >= 12) break; // CITIES is population-sorted, so these are the biggest
-  }
-  cities.update(sel, cityScale);
-}
+  cities.group.visible = true;
 
-// Hide labels that have rotated to the side/back of the globe.
-function cullCities() {
-  if (!cities.group.visible) return;
   const camDir = camera.position.clone().normalize();
-  for (const sp of cities.group.children) {
-    const wp = sp.position.clone().applyQuaternion(world.quaternion).normalize();
-    sp.visible = wp.dot(camDir) > 0.88;
+  // The globe's horizon (dot product) for this distance; only cities in front
+  // of it are visible. Bias a touch inward so labels don't cling to the rim.
+  const horizon = clamp(1 / dist + 0.05, 0.3, 0.97);
+
+  // Zoom progress: 0 at the reveal distance, 1 fully zoomed in. More cities and
+  // tighter spacing the closer you get, so detail grows smoothly.
+  const p = clamp((LABELS_DIST - dist) / (LABELS_DIST - controls.minDistance), 0, 1);
+  const budget = Math.round(lerp(10, 60, p));
+  const minSep = lerp(7, 1.5, p); // degrees between kept labels
+  const labelScale = clamp(dist * 0.0042, 0.0034, 0.0072);
+  const dotScale = clamp(dist * 0.0026, 0.0021, 0.0044);
+
+  // Re-select only when the view centre or zoom tier meaningfully changes;
+  // otherwise keep sizes steady (cheap) and let the per-frame cull handle drift.
+  const c = viewCenterLatLon();
+  const key = `${Math.round(c.lat)},${Math.round(c.lon)},${budget},${minSep.toFixed(1)}`;
+  if (key !== cityKey) {
+    cityKey = key;
+    const sel = [];
+    for (const ct of RANKED_CITIES) {
+      _cdir.copy(latLonToVec3(ct.lat, ct.lon, 1)).applyQuaternion(world.quaternion);
+      if (_cdir.dot(camDir) < horizon) continue; // off-view / far side
+      if (sel.some((s) => angDist(s, ct) < minSep)) continue; // too near a kept label
+      sel.push(ct);
+      if (sel.length >= budget) break;
+    }
+    cities.update(sel, labelScale, dotScale);
+  } else {
+    cities.setScale(labelScale, dotScale);
   }
+
+  // Hide pairs that drift onto the far side between re-selections.
+  cities.cull(camDir, world.quaternion, horizon - 0.05);
 }
 
 function angDist(a, b) {
@@ -508,18 +575,45 @@ const tooltip = document.getElementById('tooltip');
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let pointerOnScreen = false;
+let tapHideTimer = null;
 
-function onPointerMove(e) {
-  pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
-  pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
-  tooltip.style.left = `${e.clientX}px`;
-  tooltip.style.top = `${e.clientY}px`;
+// Place the floating readout at a screen point and arm the picker for it.
+function aimTooltip(clientX, clientY) {
+  pointer.x = (clientX / window.innerWidth) * 2 - 1;
+  pointer.y = -(clientY / window.innerHeight) * 2 + 1;
+  tooltip.style.left = `${clientX}px`;
+  tooltip.style.top = `${clientY}px`;
   pointerOnScreen = true;
 }
-window.addEventListener('pointermove', onPointerMove);
+
+// Mouse: the tooltip simply tracks the cursor as it hovers the globe.
+window.addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'mouse') return; // touch is handled by tap, below
+  aimTooltip(e.clientX, e.clientY);
+});
 window.addEventListener('pointerleave', () => {
   pointerOnScreen = false;
   tooltip.hidden = true;
+});
+
+// Touch: a tap (not a drag) reveals the readout where you pressed; it lingers a
+// few seconds then fades. Dragging to spin/zoom never triggers it.
+let touchStart = null;
+window.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' || e.target !== canvas) return; // ignore UI taps
+  touchStart = { x: e.clientX, y: e.clientY };
+});
+window.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'mouse' || !touchStart) return;
+  const moved = Math.hypot(e.clientX - touchStart.x, e.clientY - touchStart.y);
+  touchStart = null;
+  if (moved > 12) return; // that was a drag to rotate, not a tap
+  aimTooltip(e.clientX, e.clientY);
+  clearTimeout(tapHideTimer);
+  tapHideTimer = setTimeout(() => {
+    pointerOnScreen = false;
+    tooltip.hidden = true;
+  }, 4500);
 });
 
 // Nearest decorated sample to a lat/lon (angular-ish distance with lon wrap).
@@ -646,5 +740,13 @@ applyStaticTranslations();
 buildLangSwitcher();
 setSpinning(true);
 syncSliders();
+
+// On phones, start with the control panel tucked away so the globe is the star.
+if (window.matchMedia('(max-width: 560px)').matches) {
+  panel.classList.add('panel--collapsed');
+  panelShow.hidden = false;
+}
+
+firstPaint(); // instant synthetic globe — no waiting on the network
 animate();
 loadWeather().then(() => requestLocation());

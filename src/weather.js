@@ -207,7 +207,12 @@ async function fetchBatch(batch) {
 // ---- Synthetic fallback ---------------------------------------------------
 // A toy climate model: warm at the equator, cold at the poles, a little hotter
 // over continental longitudes, plus seasonal hemisphere tilt and noise. Good
-// enough to make the visualisation feel alive when offline.
+// enough to make the visualisation feel alive when offline — and to paint the
+// globe *instantly* on startup while the live data is still in flight.
+export function syntheticWeather(grid = buildGrid()) {
+  return synthetic(grid);
+}
+
 function synthetic(grid) {
   const month = new Date().getUTCMonth(); // 0..11
   // +1 in N-hemisphere summer (~July), -1 in winter.

@@ -17,9 +17,18 @@ handle, and the whole world recolours to match your vibe.
   widen or shrink your comfortable band. A 🐧 Penguin and a 🦎 Lizard see two
   completely different planets. One-tap critter presets included.
 - **See it.** A blue→green→red heatmap wraps the globe, with comfort emojis
-  floating over each region. Hover anywhere for the full readout (feels-like,
-  actual temp, humidity, wind, pressure) and a cheeky verdict.
-- **Toggles** for the emoji layer, heatmap, and auto-spin.
+  floating over each region. The planet paints **instantly** from a synthetic
+  climate while the live data streams in, so it's never blank. Emojis fade out
+  of the centre of view so you can read whatever you're looking at, and they
+  scale to a steady on-screen size as you zoom.
+- **Cities, decluttered.** Places are marked with a dot and a label tucked to
+  its upper-right (never on top of the dot). Capitals show first and regional
+  cities fill in as you zoom, kept spaced apart so labels never pile up.
+- **Hover or tap** anywhere for the full readout (feels-like, actual temp,
+  humidity, wind, pressure) and a cheeky verdict.
+- **Toggles** for the emoji layer and auto-spin.
+- **Works on phones.** Touch to spin, pinch to zoom, tap to inspect; the
+  controls collapse into a tidy bottom sheet on small screens.
 
 ## Run it
 
