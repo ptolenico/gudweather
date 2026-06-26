@@ -86,10 +86,12 @@ export function createBorders() {
   // a!==b selects shared arcs (i.e. borders between two countries).
   const coast = mesh(worldTopo, COUNTRIES, (a, b) => a === b);
   const inner = mesh(worldTopo, COUNTRIES, (a, b) => a !== b);
-  // Keep the lines hugging the surface — only a hair above the heatmap — so the
-  // borders don't visibly drift away from the heatmap/coast as the globe tilts.
-  const coastLine = linesFromGeo(coast, GLOBE_RADIUS * 1.006, 0x06121f, 0.9);
-  const innerLine = linesFromGeo(inner, GLOBE_RADIUS * 1.005, 0x0a1c30, 0.55);
+  // Draw the lines at the *same* radius as the heatmap sphere. Because the
+  // heatmap doesn't write depth, coincident lines render cleanly on top of it
+  // (no z-fighting) while the opaque base sphere still hides the far side. Same
+  // radius = the borders and the heatmap can't parallax apart at any angle.
+  const coastLine = linesFromGeo(coast, GLOBE_RADIUS * 1.003, 0x06121f, 0.9);
+  const innerLine = linesFromGeo(inner, GLOBE_RADIUS * 1.003, 0x0a1c30, 0.55);
   coastLine.renderOrder = 2;
   innerLine.renderOrder = 2;
   group.add(coastLine, innerLine);
@@ -498,11 +500,11 @@ export function createCityLayer() {
     ensure(cities.length);
     for (let i = 0; i < cities.length; i++) {
       const ct = cities[i];
-      // Pin dots right on the surface (just above the borders) so a city sits on
-      // its real spot instead of floating off it as the globe tilts. The label
-      // still reads above thanks to depthTest:false + renderOrder, and its own
-      // upper-right offset keeps it clear of the dot.
-      const pos = latLonToVec3(ct.lat, ct.lon, GLOBE_RADIUS * 1.007);
+      // Pin dots onto the same surface radius as the heatmap/borders so a city
+      // sits exactly on its real spot instead of floating off it as the globe
+      // tilts. The dot still reads on top thanks to depthTest:false + renderOrder,
+      // and the label's upper-right offset keeps it clear of the dot.
+      const pos = latLonToVec3(ct.lat, ct.lon, GLOBE_RADIUS * 1.003);
 
       const dot = dots[i];
       dot.position.copy(pos);
