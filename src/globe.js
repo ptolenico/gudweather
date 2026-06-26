@@ -597,3 +597,46 @@ export function createLocationMarker() {
   sprite.renderOrder = 3; // blue dot above weather, below labels
   return sprite;
 }
+
+// ---- Tap marker -----------------------------------------------------------
+// A reticle (ring + bright centre pip) dropped where the user tapped, so a
+// touch reading has a clear, precise anchor on the globe. depthTest stays on so
+// it's correctly hidden when its spot rotates to the far side of the planet.
+export function createTapMarker() {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = size * 0.3;
+  // Dark outline first so the ring reads over any heatmap colour.
+  ctx.lineWidth = size * 0.085;
+  ctx.strokeStyle = 'rgba(8,14,28,0.55)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+  // Bright ring.
+  ctx.lineWidth = size * 0.05;
+  ctx.strokeStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+  // Centre pip (gold) marks the exact tapped point.
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.07, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffd23f';
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true, // occluded by the globe when on the far side
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.setScalar(0.05);
+  sprite.renderOrder = 4;
+  return sprite;
+}

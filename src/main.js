@@ -22,6 +22,7 @@ import {
   createEmojiLayer,
   createCityLayer,
   createLocationMarker,
+  createTapMarker,
   isLand,
   latLonToVec3,
   vec3ToLatLon,
@@ -88,6 +89,7 @@ const emojis = createEmojiLayer(); // coarse global emojis (zoomed out)
 const emojisLocal = createEmojiLayer(); // dense region emojis (zoomed in)
 const cities = createCityLayer(); // city name labels (deep zoom)
 const marker = createLocationMarker(); // "you are here" pin
+const tapMarker = createTapMarker(); // reticle dropped where the user taps
 
 world.add(
   baseSphere,
@@ -97,9 +99,11 @@ world.add(
   emojis.group,
   emojisLocal.group,
   cities.group,
-  marker
+  marker,
+  tapMarker
 );
 marker.visible = false;
+tapMarker.visible = false;
 cities.group.visible = false;
 
 // ---- App state ------------------------------------------------------------
@@ -632,6 +636,7 @@ let pointerOnScreen = false;
 let tapHideTimer = null;
 let tipX = 0; // screen point the readout is anchored to
 let tipY = 0;
+let tapActive = false; // a touch reading (box + reticle) is currently shown
 
 // Remember the screen point + arm the picker for it. The actual on-screen
 // placement happens in positionTooltip(), once the box has real dimensions.
@@ -657,11 +662,42 @@ function positionTooltip(x, y) {
   if (left + w > window.innerWidth - pad) left = x - gap - w; // flip to the left
   left = Math.max(pad, Math.min(left, window.innerWidth - w - pad));
 
-  let top = y - h / 2; // vertically centred on the point…
-  top = Math.max(pad, Math.min(top, window.innerHeight - h - pad)); // …then clamped
+  // Sit just below the point, flipping above when there isn't room — so the box
+  // never lands on the tapped spot itself (and hides its reticle).
+  let top = y + gap;
+  if (top + h > window.innerHeight - pad) top = y - gap - h;
+  top = Math.max(pad, Math.min(top, window.innerHeight - h - pad));
 
   tooltip.style.left = `${left}px`;
   tooltip.style.top = `${top}px`;
+}
+
+// Tear down the whole readout (box + tap reticle) in one place.
+function hideReadout() {
+  pointerOnScreen = false;
+  tapActive = false;
+  tooltip.hidden = true;
+  tapMarker.visible = false;
+}
+
+// Drop the reticle on the globe at a screen point so the tap has a precise,
+// geographic anchor. Lives on the world group, so it sticks to that spot as the
+// globe turns. Returns false if the tap missed the planet.
+function placeTapMarker(clientX, clientY) {
+  pointer.x = (clientX / window.innerWidth) * 2 - 1;
+  pointer.y = -(clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(baseSphere, false)[0];
+  if (!hit) {
+    tapMarker.visible = false;
+    return false;
+  }
+  const local = world.worldToLocal(hit.point.clone());
+  const { lat, lon } = vec3ToLatLon(local);
+  tapMarker.position.copy(latLonToVec3(lat, lon, GLOBE_RADIUS * 1.01));
+  tapMarker.scale.setScalar(clamp(camera.position.length() * 0.016, 0.014, 0.028));
+  tapMarker.visible = true;
+  return true;
 }
 
 // Mouse: the tooltip simply tracks the cursor as it hovers the globe.
@@ -670,8 +706,7 @@ window.addEventListener('pointermove', (e) => {
   aimTooltip(e.clientX, e.clientY);
 });
 window.addEventListener('pointerleave', () => {
-  pointerOnScreen = false;
-  tooltip.hidden = true;
+  hideReadout();
 });
 
 // Touch: a tap (not a drag) reveals the readout where you pressed; it lingers a
@@ -680,18 +715,20 @@ let touchStart = null;
 window.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' || e.target !== canvas) return; // ignore UI taps
   touchStart = { x: e.clientX, y: e.clientY };
+  // The moment a finger lands to pan/zoom (or to re-tap), clear the old reading
+  // so it never sits there obstructing the view mid-gesture.
+  hideReadout();
 });
 window.addEventListener('pointerup', (e) => {
   if (e.pointerType === 'mouse' || !touchStart) return;
   const moved = Math.hypot(e.clientX - touchStart.x, e.clientY - touchStart.y);
   touchStart = null;
   if (moved > 12) return; // that was a drag to rotate, not a tap
+  if (!placeTapMarker(e.clientX, e.clientY)) return; // tapped empty space
   aimTooltip(e.clientX, e.clientY);
+  tapActive = true;
   clearTimeout(tapHideTimer);
-  tapHideTimer = setTimeout(() => {
-    pointerOnScreen = false;
-    tooltip.hidden = true;
-  }, 4500);
+  tapHideTimer = setTimeout(hideReadout, 4500);
 });
 
 // Nearest decorated sample to a lat/lon (angular-ish distance with lon wrap).
@@ -779,7 +816,9 @@ function animate() {
   prevFrame = now;
 
   if (flyAnim) flyAnim(now);
-  else if (spinning) world.rotation.y += 0.00035; // gentle, slow drift
+  // Hold the drift while a tap reading is on screen so its reticle (which sticks
+  // to the globe) stays put under the readout box; resumes when it's dismissed.
+  else if (spinning && !tapActive) world.rotation.y += 0.00035; // gentle drift
 
   // Ease rotation sensitivity with zoom: gentle drags up close, faster far out.
   const d = camera.position.length();
