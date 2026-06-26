@@ -6,6 +6,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   fetchWeather,
   fetchLocalWeather,
+  fetchForecast,
   syntheticWeather,
   buildGrid,
   LOCAL_SPAN,
@@ -113,6 +114,8 @@ let profile = { cold: 0.4, heat: 0.4 };
 let spinning = true;
 let dayIndex = 0; // forecast day: 0 today, 1 tomorrow, 2 day after
 let localStride = 3; // current decimation of the local emoji grid (zoom-driven)
+let forecastReady = false; // has the (lazy) daily forecast been merged into rawGlobal?
+let forecastPending = false; // a forecast fetch is in flight
 
 // Global emojis: keep every land grid point so the zoomed-out planet always has
 // a generous, even scatter of comfort faces (decimating it left far-out views
@@ -140,16 +143,49 @@ function rebuildLocalEmojis() {
 // Recompute colours/emojis for the current profile + day and push to layers.
 function restyle() {
   const dGlobal = applyProfile(rawGlobal, profile, dayIndex);
-  const dLocal = applyProfile(rawLocal, profile, dayIndex);
+  // The dense local patch carries current-only data; for future days we paint
+  // the coarse global forecast everywhere instead (so it stays consistent and we
+  // never have to fetch daily for the patch). "Today" layers the detail on top.
+  const useLocal = dayIndex === 0;
+  const dLocal = useLocal ? applyProfile(rawLocal, profile, dayIndex) : [];
   heatmap.update(dGlobal, dLocal);
 
   emojis.update(applyProfile(emojiSubset, profile, dayIndex));
-  if (localEmojiSubset.length) {
+  if (useLocal && localEmojiSubset.length) {
     emojisLocal.update(applyProfile(localEmojiSubset, profile, dayIndex));
   }
 
   // Local points first so the denser data wins ties when hovering.
   decoratedAll = dLocal.concat(dGlobal);
+}
+
+// Merge a daily-forecast result (aligned to the global grid order) onto the
+// current points: keep each point's own day-0 reading, fill days 1..n.
+function mergeForecast(base, daily) {
+  const n = Math.min(base.length, daily.length);
+  for (let i = 0; i < n; i++) {
+    const today = (base[i].days && base[i].days[0]) || base[i];
+    base[i].days = [today, ...daily[i].days.slice(1)];
+  }
+}
+
+// Lazily fetch the 3-day forecast the first time it's needed (or again after a
+// Refresh). Cheap no-op if it's already loaded / in flight.
+async function ensureForecast(force = false) {
+  if ((forecastReady && !force) || forecastPending || !rawGlobal.length) return;
+  forecastPending = true;
+  try {
+    const { points } = await fetchForecast(grid, { force });
+    if (points.length && rawGlobal.length) {
+      mergeForecast(rawGlobal, points);
+      forecastReady = true;
+      if (dayIndex > 0) restyle(); // we're already looking at a future day
+    }
+  } catch (err) {
+    console.warn('[GudWeather] forecast load failed:', err.message);
+  } finally {
+    forecastPending = false;
+  }
 }
 
 // ---- Data loading ---------------------------------------------------------
@@ -192,6 +228,7 @@ async function loadWeather(force = false) {
   try {
     const { points, source } = await fetchWeather(grid, { force });
     rawGlobal = points;
+    forecastReady = false; // fresh current data — daily must be (re)merged
     emojiSubset = pickGlobalEmojis(points);
 
     // Build emoji sprites once (positions are fixed), then style for profile.
@@ -199,6 +236,9 @@ async function loadWeather(force = false) {
     restyle();
 
     renderDataSource(source);
+
+    // If the user is already looking at a future day, pull the forecast now.
+    if (dayIndex > 0) ensureForecast(force);
 
     // Re-load local detail too if we already know where the user is.
     if (userLoc) loadLocal(userLoc.lat, userLoc.lon, force);
@@ -345,7 +385,8 @@ function applyZoomLOD() {
 
   // Prefer the dense region layer when zoomed in; fall back to the coarse
   // global emojis when zoomed out or while the region detail is still loading.
-  const showLocal = emojiOn && zoomed && rawLocal.length > 0;
+  // The dense patch is current-only, so it only shows on "Today".
+  const showLocal = emojiOn && zoomed && rawLocal.length > 0 && dayIndex === 0;
   emojisLocal.group.visible = showLocal;
   emojis.group.visible = emojiOn && !showLocal;
 
@@ -443,14 +484,22 @@ function angDist(a, b) {
 
 // When zoomed in and the view has settled, load detail for whatever region is
 // at the centre of the screen — so detail follows you anywhere, not just home.
+const FOCUS_SNAP = 8; // degrees: snap patch centres to a grid for cache reuse
+function snapTo(v, step) {
+  return Math.round(v / step) * step;
+}
 function refreshFocusDetail() {
-  if (!isZoomedIn()) return;
+  if (!isZoomedIn() || dayIndex !== 0) return; // future days use the global field
   centerRay.setFromCamera(CENTER, camera);
   const hit = centerRay.intersectObject(baseSphere, false)[0];
   if (!hit) return;
   const local = world.worldToLocal(hit.point.clone());
-  const { lat, lon } = vec3ToLatLon(local);
-  if (focusRegion && angDist(focusRegion, { lat, lon }) < 6) return; // covered
+  const c = vec3ToLatLon(local);
+  // Snap the patch centre to a grid so nudging around a region reuses the same
+  // cached patch instead of firing a fresh fetch for every small pan.
+  const lat = snapTo(c.lat, FOCUS_SNAP);
+  const lon = snapTo(c.lon, FOCUS_SNAP);
+  if (focusRegion && angDist(focusRegion, { lat, lon }) < 1) return; // same cell
   focusRegion = { lat, lon }; // set first so we don't re-trigger while loading
   loadLocal(lat, lon);
 }
@@ -534,6 +583,9 @@ forecastEl.addEventListener('click', (e) => {
   for (const b of forecastEl.querySelectorAll('.seg__btn')) {
     b.classList.toggle('seg__btn--on', b === btn);
   }
+  // Pull the daily forecast the first time a future day is opened (it merges in
+  // and re-renders when it lands; until then we gracefully show today's field).
+  if (dayIndex > 0) ensureForecast();
   if (rawGlobal.length) {
     rebuildLocalEmojis();
     restyle();

@@ -15,7 +15,7 @@ export const LAT_MAX = 80;
 export const LON_COLS = Math.round(360 / LON_STEP);
 
 // Cache live results in the browser so reloads don't re-hit the API.
-const CACHE_PREFIX = 'gudweather:cache:v3'; // bumped: payload now carries forecast
+const CACHE_PREFIX = 'gudweather:cache:v4'; // bumped: current + daily now split
 const CACHE_TTL = 20 * 60 * 1000; // 20 min — weather barely moves faster
 
 // Local (zoomed-in) grid: a dense patch around the user for country-level detail.
@@ -74,25 +74,37 @@ export function buildLocalGrid(lat, lon, span = LOCAL_SPAN, step = LOCAL_STEP) {
 }
 
 /**
- * Fetch current weather for the global grid (cached, with synthetic fallback).
+ * Fetch *current* weather for the global grid (cached, with synthetic fallback).
+ * The 3-day forecast is fetched separately and only on demand — see
+ * fetchForecast — so the default load is smaller and paints faster.
  * @param {{force?: boolean}} opts  force=true skips the cache (Refresh button)
  * @returns {Promise<{points: object[], source: 'live'|'cache'|'demo'}>}
  */
 export function fetchWeather(grid = buildGrid(), { force = false } = {}) {
-  return fetchGrid(grid, `${CACHE_PREFIX}:global`, force, true);
+  return fetchGrid(grid, `${CACHE_PREFIX}:global`, force, true, currentUrl, mapCurrent);
 }
 
 /**
- * Fetch a dense local grid around (lat, lon). No synthetic fallback — if it
- * can't load we simply skip the local detail layer.
+ * Fetch *current* weather for a dense local grid around (lat, lon). No synthetic
+ * fallback — if it can't load we simply skip the local detail layer.
  */
 export function fetchLocalWeather(lat, lon, { force = false } = {}) {
   const grid = buildLocalGrid(lat, lon);
   const key = `${CACHE_PREFIX}:local:${lat.toFixed(1)}:${lon.toFixed(1)}`;
-  return fetchGrid(grid, key, force, false);
+  return fetchGrid(grid, key, force, false, currentUrl, mapCurrent);
 }
 
-async function fetchGrid(grid, cacheKey, force, allowSynthetic) {
+/**
+ * Fetch the daily 3-day forecast for the global grid. Loaded lazily (only when
+ * the user first opens a future day), so sessions that never use the forecast
+ * never pay for it. Returns points carrying a `days` array (index 0 is the
+ * daily aggregate for today; the caller keeps its own current reading for day 0).
+ */
+export function fetchForecast(grid = buildGrid(), { force = false } = {}) {
+  return fetchGrid(grid, `${CACHE_PREFIX}:forecast`, force, false, dailyUrl, mapDaily);
+}
+
+async function fetchGrid(grid, cacheKey, force, allowSynthetic, urlFor, mapEntry) {
   if (!force) {
     const cached = readCache(cacheKey);
     if (cached) return { points: cached, source: 'cache' };
@@ -102,7 +114,7 @@ async function fetchGrid(grid, cacheKey, force, allowSynthetic) {
     setTimeout(() => reject(new Error('timeout')), 12000)
   );
   try {
-    const points = await Promise.race([fetchLive(grid), timeout]);
+    const points = await Promise.race([fetchLive(grid, urlFor, mapEntry), timeout]);
     writeCache(cacheKey, points);
     return { points, source: 'live' };
   } catch (err) {
@@ -134,71 +146,91 @@ function writeCache(key, points) {
   }
 }
 
-async function fetchLive(grid) {
-  // Open-Meteo accepts comma-separated coordinate lists. Batch to keep URLs
-  // sane and stay friendly to the free tier. Batches run in parallel.
-  const BATCH = 90;
+// Open-Meteo takes comma-separated coordinate lists, so a whole batch of points
+// rides in one request. Bigger batches = fewer round-trips; we cap per-call so
+// the URL stays comfortably short. ~200 points keeps it well under any limit.
+const MAX_PER_CALL = 200;
+
+// Split a grid into as few *evenly sized* batches as the cap allows (even sizing
+// avoids a tiny straggler request hanging off the end).
+function batchify(grid) {
+  const n = Math.max(1, Math.ceil(grid.length / MAX_PER_CALL));
+  const per = Math.ceil(grid.length / n);
   const batches = [];
-  for (let i = 0; i < grid.length; i += BATCH) {
-    batches.push(grid.slice(i, i + BATCH));
+  for (let i = 0; i < grid.length; i += per) batches.push(grid.slice(i, i + per));
+  return batches;
+}
+
+// Compact coordinate string (no forced trailing zeros) so more points fit per
+// URL. Grid lats/lons are already whole/one-decimal degrees, so this is exact.
+function coordList(batch, key) {
+  return batch.map((p) => String(Math.round(p[key] * 100) / 100)).join(',');
+}
+
+const currentUrl = (lats, lons) =>
+  `${API}?latitude=${lats}&longitude=${lons}&current=${CURRENT_VARS}&timezone=auto`;
+
+const dailyUrl = (lats, lons) =>
+  `${API}?latitude=${lats}&longitude=${lons}` +
+  `&daily=${DAILY_VARS}&forecast_days=${FORECAST_DAYS}&timezone=auto`;
+
+// Parse a single "current" entry into a point (day 0 only).
+function mapCurrent(entry, base) {
+  const c = entry.current || {};
+  const today = {
+    temp: c.temperature_2m,
+    humidity: c.relative_humidity_2m,
+    apparentTemp: c.apparent_temperature ?? c.temperature_2m,
+    wind: c.wind_speed_10m,
+    pressure: c.surface_pressure,
+    weatherCode: c.weather_code,
+    isDay: c.is_day === 1,
+  };
+  // days:[today] so the forecast slider gracefully falls back to today until
+  // the (lazy) daily data arrives.
+  return { lat: base.lat, lon: base.lon, ...today, days: [today] };
+}
+
+// Parse a single "daily" entry into a point carrying a `days` array. Future days
+// use a daytime-weighted representative temperature from the max/min pair.
+function mapDaily(entry, base) {
+  const dy = entry.daily || {};
+  const days = [];
+  for (let k = 0; k < FORECAST_DAYS; k++) {
+    days.push({
+      temp: rep(dy.temperature_2m_max?.[k], dy.temperature_2m_min?.[k]),
+      humidity: null,
+      apparentTemp: rep(dy.apparent_temperature_max?.[k], dy.apparent_temperature_min?.[k]),
+      wind: dy.wind_speed_10m_max?.[k],
+      pressure: null,
+      weatherCode: dy.weather_code?.[k],
+      isDay: true,
+    });
   }
+  return { lat: base.lat, lon: base.lon, days };
+}
 
+async function fetchLive(grid, urlFor, mapEntry) {
+  // Batches run in parallel; flatten preserves grid order across them.
   const results = await Promise.all(
-    batches.map((batch) => fetchBatch(batch))
+    batchify(grid).map((batch) => fetchBatch(batch, urlFor, mapEntry))
   );
-
   const out = results.flat();
   if (!out.length) throw new Error('empty response');
   return out;
 }
 
-async function fetchBatch(batch) {
-  const lats = batch.map((p) => p.lat.toFixed(3)).join(',');
-  const lons = batch.map((p) => p.lon.toFixed(3)).join(',');
-  const url =
-    `${API}?latitude=${lats}&longitude=${lons}` +
-    `&current=${CURRENT_VARS}&daily=${DAILY_VARS}` +
-    `&forecast_days=${FORECAST_DAYS}&timezone=auto`;
-
+async function fetchBatch(batch, urlFor, mapEntry) {
+  const url = urlFor(coordList(batch, 'lat'), coordList(batch, 'lon'));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-
     // A single coordinate returns an object; multiple return an array.
     const list = Array.isArray(data) ? data : [data];
-    return list.map((entry, j) => {
-      const base = batch[j];
-      const c = entry.current || {};
-      const dy = entry.daily || {};
-
-      // Today comes from the (richer) current readings; future days are daily
-      // aggregates with a daytime-weighted representative temperature.
-      const today = {
-        temp: c.temperature_2m,
-        humidity: c.relative_humidity_2m,
-        apparentTemp: c.apparent_temperature ?? c.temperature_2m,
-        wind: c.wind_speed_10m,
-        pressure: c.surface_pressure,
-        weatherCode: c.weather_code,
-        isDay: c.is_day === 1,
-      };
-      const days = [today];
-      for (let k = 1; k < FORECAST_DAYS; k++) {
-        days.push({
-          temp: rep(dy.temperature_2m_max?.[k], dy.temperature_2m_min?.[k]),
-          humidity: null,
-          apparentTemp: rep(dy.apparent_temperature_max?.[k], dy.apparent_temperature_min?.[k]),
-          wind: dy.wind_speed_10m_max?.[k],
-          pressure: null,
-          weatherCode: dy.weather_code?.[k],
-          isDay: true,
-        });
-      }
-      return { lat: base.lat, lon: base.lon, ...today, days };
-    });
+    return list.map((entry, j) => mapEntry(entry, batch[j]));
   } finally {
     clearTimeout(timer);
   }
