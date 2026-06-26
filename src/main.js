@@ -238,7 +238,9 @@ function requestLocation() {
 
 function onLocation(lat, lon) {
   userLoc = { lat, lon };
-  marker.position.copy(latLonToVec3(lat, lon, GLOBE_RADIUS * 1.06));
+  // A small float above the surface — enough to read as a pin without drifting
+  // off its spot as the globe tilts.
+  marker.position.copy(latLonToVec3(lat, lon, GLOBE_RADIUS * 1.02));
   marker.visible = true;
   flyToLatLon(lat, lon);
   focusRegion = { lat, lon };
@@ -576,14 +578,38 @@ const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let pointerOnScreen = false;
 let tapHideTimer = null;
+let tipX = 0; // screen point the readout is anchored to
+let tipY = 0;
 
-// Place the floating readout at a screen point and arm the picker for it.
+// Remember the screen point + arm the picker for it. The actual on-screen
+// placement happens in positionTooltip(), once the box has real dimensions.
 function aimTooltip(clientX, clientY) {
   pointer.x = (clientX / window.innerWidth) * 2 - 1;
   pointer.y = -(clientY / window.innerHeight) * 2 + 1;
-  tooltip.style.left = `${clientX}px`;
-  tooltip.style.top = `${clientY}px`;
+  tipX = clientX;
+  tipY = clientY;
   pointerOnScreen = true;
+}
+
+// Lay the (now-populated) readout beside its anchor point without letting it
+// run off any edge: prefer the right of the point, flip to the left when it
+// wouldn't fit (the old fixed right-offset got clipped near the right edge),
+// and clamp vertically so it's always fully readable — important on phones.
+function positionTooltip(x, y) {
+  const pad = 8; // keep this far from the viewport edges
+  const gap = 14; // breathing room between the anchor point and the box
+  const w = tooltip.offsetWidth;
+  const h = tooltip.offsetHeight;
+
+  let left = x + gap;
+  if (left + w > window.innerWidth - pad) left = x - gap - w; // flip to the left
+  left = Math.max(pad, Math.min(left, window.innerWidth - w - pad));
+
+  let top = y - h / 2; // vertically centred on the point…
+  top = Math.max(pad, Math.min(top, window.innerHeight - h - pad)); // …then clamped
+
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${top}px`;
 }
 
 // Mouse: the tooltip simply tracks the cursor as it hovers the globe.
@@ -673,6 +699,9 @@ function updateTooltip() {
       <span>${t('tt.wind')}</span><b>${fmt(p.wind, ' km/h')}</b>
       <span>${t('tt.pressure')}</span><b>${fmt(p.pressure, ' hPa')}</b>
     </div>`;
+
+  // Now the box has its real size, place it so it never spills off an edge.
+  positionTooltip(tipX, tipY);
 }
 
 function fmt(v, unit) {
@@ -689,6 +718,7 @@ const lastCamPos = new THREE.Vector3();
 let stillMs = 0;
 let focusChecked = false;
 let prevFrame = performance.now();
+let wasZoomedIn = false; // tracks zoom-in transitions for the one-shot spin pause
 
 function animate() {
   requestAnimationFrame(animate);
@@ -704,9 +734,14 @@ function animate() {
   controls.rotateSpeed = clamp(((d - controls.minDistance) / 5) * 0.5 + 0.1, 0.1, 0.6);
   controls.update();
 
-  // Zooming in to inspect a region auto-pauses the spin (region detail only
-  // loads while the view is still); zoom back out and hit ▶ to resume.
-  if (spinning && !flyAnim && isZoomedIn()) setSpinning(false);
+  // Zooming in to inspect a region auto-pauses the spin *once*, on the moment
+  // you cross into the zoomed-in view (region detail only loads while the view
+  // is still). After that the spin button stays under your control — so you can
+  // keep the globe turning even while located/zoomed in, and re-enabling it
+  // sticks instead of being forced back off every frame.
+  const zoomedNow = isZoomedIn();
+  if (zoomedNow && !wasZoomedIn && spinning && !flyAnim) setSpinning(false);
+  wasZoomedIn = zoomedNow;
 
   // Track when the camera has come to rest, then load detail for the centred
   // region once (per resting spot). Spin keeps the world moving, so only count

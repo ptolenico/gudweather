@@ -86,8 +86,10 @@ export function createBorders() {
   // a!==b selects shared arcs (i.e. borders between two countries).
   const coast = mesh(worldTopo, COUNTRIES, (a, b) => a === b);
   const inner = mesh(worldTopo, COUNTRIES, (a, b) => a !== b);
-  const coastLine = linesFromGeo(coast, GLOBE_RADIUS * 1.02, 0x06121f, 0.9);
-  const innerLine = linesFromGeo(inner, GLOBE_RADIUS * 1.018, 0x0a1c30, 0.55);
+  // Keep the lines hugging the surface — only a hair above the heatmap — so the
+  // borders don't visibly drift away from the heatmap/coast as the globe tilts.
+  const coastLine = linesFromGeo(coast, GLOBE_RADIUS * 1.006, 0x06121f, 0.9);
+  const innerLine = linesFromGeo(inner, GLOBE_RADIUS * 1.005, 0x0a1c30, 0.55);
   coastLine.renderOrder = 2;
   innerLine.renderOrder = 2;
   group.add(coastLine, innerLine);
@@ -201,7 +203,11 @@ export function createHeatmapLayer() {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
 
-  const geo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.008, 96, 96);
+  // Sit the heatmap just barely above the base sphere. A tiny gap is enough to
+  // avoid z-fighting (depthWrite is off and renderOrder keeps it on top), while
+  // keeping every surface layer at nearly the same radius so they don't parallax
+  // apart from one another when the globe is viewed at an angle.
+  const geo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.003, 96, 96);
   const mat = new THREE.MeshBasicMaterial({
     map: texture,
     transparent: true,
@@ -492,7 +498,11 @@ export function createCityLayer() {
     ensure(cities.length);
     for (let i = 0; i < cities.length; i++) {
       const ct = cities[i];
-      const pos = latLonToVec3(ct.lat, ct.lon, GLOBE_RADIUS * 1.035);
+      // Pin dots right on the surface (just above the borders) so a city sits on
+      // its real spot instead of floating off it as the globe tilts. The label
+      // still reads above thanks to depthTest:false + renderOrder, and its own
+      // upper-right offset keeps it clear of the dot.
+      const pos = latLonToVec3(ct.lat, ct.lon, GLOBE_RADIUS * 1.007);
 
       const dot = dots[i];
       dot.position.copy(pos);

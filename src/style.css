@@ -156,7 +156,7 @@ body {
   transition: transform 0.15s;
 }
 .panel__collapse:hover {
-  transform: rotate(45deg) scale(1.05);
+  transform: scale(1.1);
 }
 .panel__body {
   padding: 18px 18px 16px;
@@ -443,7 +443,8 @@ body {
 .tooltip {
   position: fixed;
   z-index: 20;
-  transform: translate(14px, -50%);
+  /* Positioned via explicit left/top in JS (positionTooltip) so it can flip
+     and clamp against the viewport edges — no fixed transform offset here. */
   pointer-events: none;
   min-width: 168px;
   background: rgba(10, 16, 40, 0.94);
@@ -572,6 +573,25 @@ body {
   .fbtn {
     padding: 9px 14px;
     font-size: 13px;
+  }
+  /* A tighter, smaller readout on phones so a tap doesn't cover the globe and
+     always fits on screen (positionTooltip clamps it against the edges). */
+  .tooltip {
+    min-width: 0;
+    max-width: 62vw;
+    padding: 7px 9px;
+    border-radius: 12px;
+    font-size: 12px;
+  }
+  .tt__head {
+    font-size: 17px;
+  }
+  .tt__verdict {
+    font-size: 11.5px;
+    margin: 2px 0 6px;
+  }
+  .tt__grid {
+    gap: 2px 10px;
   }
 }
 
