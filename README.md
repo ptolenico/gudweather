@@ -48,7 +48,8 @@ npm run preview
 
 | File | Responsibility |
 | --- | --- |
-| `src/weather.js` | Builds the lat/lon sample grid and fetches current weather from [Open-Meteo](https://open-meteo.com) (free, no API key). Falls back to a synthetic toy-climate if offline so the globe is never empty. |
+| `src/weather.js` | Fetches readings from [Open-Meteo](https://open-meteo.com) (free, no API key) and remembers them per location. Falls back to a synthetic toy-climate, labelled as demo data, so the globe is never empty. |
+| `src/field.js` | Picks which grid spots to fetch (only those touching land) and interpolates the readings into the smooth field that both the heatmap and the tooltip read from. |
 | `src/comfort.js` | The brains: turns readings + your tolerance profile into a comfort score, colour ramp, and emoji. Pure functions, so moving a slider restyles instantly with no re-fetch. |
 | `src/globe.js` | Three.js scene pieces: the planet, coastlines (from `world-atlas`), the equirectangular heatmap canvas, emoji sprites, atmosphere glow and stars. |
 | `src/ui.js` | Personality presets and small DOM helpers. |
@@ -69,8 +70,11 @@ low-tolerance human starts shivering ~9 °C below. Tweak the constants in
 
 ## Notes
 
-- No API key required. Open-Meteo's free tier is generous; the grid is fetched
-  in a handful of batched requests.
+- No API key required. Open-Meteo's free tier allows 600 calls a minute and
+  10,000 a day per visitor, and counts **every location** as a call. The world
+  takes about 370, and each region you zoom into up to 81 more.
+- Weather refreshes itself every 20 minutes while the page is visible. If the API
+  says no, the last real data stays up with its age shown, and it tries again.
 - Data is fetched **in your browser**, so it works wherever you host the static
   build (GitHub Pages, Netlify, etc.). `base: './'` is set for sub-path hosting.
 

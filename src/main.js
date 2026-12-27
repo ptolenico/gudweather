@@ -3,16 +3,16 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
+import { currentWeather, dailyWeather, syntheticWeather, rateLimitedUntil } from './weather.js';
+import { GLOBAL_GRID, regionGrid, landNodes, buildField, sampleFields } from './field.js';
 import {
-  fetchWeather,
-  fetchLocalWeather,
-  fetchForecast,
-  syntheticWeather,
-  buildGrid,
-  LOCAL_SPAN,
-  LOCAL_STEP,
-} from './weather.js';
-import { applyProfile, comfortEmoji, comfortVerdict, scoreFromRGB } from './comfort.js';
+  applyProfile,
+  comfortScore,
+  comfortEmoji,
+  comfortVerdict,
+  conditionEmoji,
+  scoreToRGB,
+} from './comfort.js';
 import {
   createBaseSphere,
   createAtmosphere,
@@ -24,17 +24,17 @@ import {
   createLocationMarker,
   createTapMarker,
   isLand,
+  LAND,
   latLonToVec3,
   vec3ToLatLon,
   GLOBE_RADIUS,
 } from './globe.js';
 import CITIES from './cities.json'; // [name, lat, lon, isCapital], sorted by population
 
-const LOCAL_COLS = Math.round((LOCAL_SPAN * 2) / LOCAL_STEP) + 1;
-
 import { renderPresets, highlightPreset, matchPreset, toleranceWord } from './ui.js';
 import {
   t,
+  timeAgo,
   getLang,
   setLang,
   langName,
@@ -63,8 +63,7 @@ camera.position.set(0, 0.6, 3.2);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-controls.dampingFactor = 0.08;
-controls.rotateSpeed = 0.6;
+controls.dampingFactor = 0.15; // a short glide, without lagging the finger
 controls.minDistance = 1.12; // allow close zoom, but stay outside the surface
 controls.maxDistance = 6;
 controls.enablePan = false;
@@ -107,165 +106,207 @@ tapMarker.visible = false;
 cities.group.visible = false;
 
 // ---- App state ------------------------------------------------------------
-const grid = buildGrid();
-let rawGlobal = []; // undecorated global weather samples
-let rawLocal = []; // undecorated dense local samples (around the user)
-let emojiSubset = []; // decimated global grid for emoji sprites
-let localEmojiSubset = []; // decimated local grid for emoji sprites
-let decoratedAll = []; // global + local, decorated, for hover lookups
-let userLoc = null; // { lat, lon } once located
+const worldNodes = landNodes(GLOBAL_GRID, LAND); // where we ask for weather
+let current = []; // today's readings, one per world node
+let daily = []; // multi-day outlook per world node (empty until it's needed)
+let isDemo = true; // is `current` synthetic rather than real?
+let updatedAt = 0; // age of the oldest reading in `current`
+
+let region = null; // detail patch on show: { key, lat, lon, grid, points, field }
+let regionWanted = ''; // key of the patch we last asked for
+let worldField = null; // interpolated weather for the day on show
+
 let profile = { cold: 0.4, heat: 0.4 };
 let spinning = true;
 let dayIndex = 0; // forecast day: 0 today, 1 tomorrow, 2 day after
-let localStride = 3; // current decimation of the local emoji grid (zoom-driven)
-let forecastReady = false; // has the (lazy) daily forecast been merged into rawGlobal?
-let forecastPending = false; // a forecast fetch is in flight
+let localStride = 3; // current decimation of the region emojis (zoom-driven)
 
-// Global emojis: keep every land grid point so the zoomed-out planet always has
-// a generous, even scatter of comfort faces (decimating it left far-out views
-// looking sparse). Center-clearing + constant on-screen sizing keep it readable.
-function pickGlobalEmojis(points) {
-  return points.filter((p) => isLand(p.lat, p.lon));
+// The day actually on the globe: a forecast day only once its data is here.
+function shownDay() {
+  return daily.length ? dayIndex : 0;
 }
 
-// Region emojis: keep land points on a grid decimated by `stride` (smaller
-// stride = denser), so density graduates smoothly as you zoom in.
-function pickLocalEmojis(points, cols, stride) {
-  return points.filter((p, i) => {
-    const row = Math.floor(i / cols);
-    const col = i % cols;
-    return row % stride === 0 && col % stride === 0 && isLand(p.lat, p.lon);
-  });
+// World emojis: one per land reading, so the zoomed-out planet always has a
+// generous, even scatter of comfort faces.
+function styleWorldEmojis() {
+  const day = shownDay();
+  const points = day ? daily.map((p) => ({ ...p, ...p.days[day] })) : current;
+  emojis.update(applyProfile(points.filter((p) => isLand(p.lat, p.lon)), profile));
 }
 
-// Rebuild the region emoji sprites for the current stride/day.
-function rebuildLocalEmojis() {
-  localEmojiSubset = pickLocalEmojis(rawLocal, LOCAL_COLS, localStride);
-  emojisLocal.build(applyProfile(localEmojiSubset, profile, dayIndex));
+// Region emojis: land readings decimated by `localStride` outwards from the
+// middle of the patch (smaller stride = denser), so density follows the zoom.
+function styleRegionEmojis() {
+  if (!region) return;
+  const { cols, rows } = region.grid;
+  const onStride = (v, n) => (v - (n - 1) / 2) % localStride === 0;
+  const points = region.points.filter(
+    (p) =>
+      onStride(p.i % cols, cols) &&
+      onStride(Math.floor(p.i / cols), rows) &&
+      isLand(p.lat, p.lon)
+  );
+  emojisLocal.update(applyProfile(points, profile));
 }
 
-// Recompute colours/emojis for the current profile + day and push to layers.
+// Repaint for the current tolerance profile.
 function restyle() {
-  const dGlobal = applyProfile(rawGlobal, profile, dayIndex);
-  // The dense local patch carries current-only data; for future days we paint
-  // the coarse global forecast everywhere instead (so it stays consistent and we
-  // never have to fetch daily for the patch). "Today" layers the detail on top.
-  const useLocal = dayIndex === 0;
-  const dLocal = useLocal ? applyProfile(rawLocal, profile, dayIndex) : [];
-  heatmap.update(dGlobal, dLocal);
-
-  emojis.update(applyProfile(emojiSubset, profile, dayIndex));
-  if (useLocal && localEmojiSubset.length) {
-    emojisLocal.update(applyProfile(localEmojiSubset, profile, dayIndex));
-  }
-
-  // Local points first so the denser data wins ties when hovering.
-  decoratedAll = dLocal.concat(dGlobal);
+  heatmap.paint(profile);
+  styleWorldEmojis();
+  styleRegionEmojis();
 }
 
-// Merge a daily-forecast result (aligned to the global grid order) onto the
-// current points: keep each point's own day-0 reading, fill days 1..n.
-function mergeForecast(base, daily) {
-  const n = Math.min(base.length, daily.length);
-  for (let i = 0; i < n; i++) {
-    const today = (base[i].days && base[i].days[0]) || base[i];
-    base[i].days = [today, ...daily[i].days.slice(1)];
-  }
+// Rebuild the field after new readings or a change of day, then repaint.
+function weatherChanged() {
+  const day = shownDay();
+  const points = day ? daily.map((p) => ({ i: p.i, ...p.days[day] })) : current;
+  worldField = buildField(GLOBAL_GRID, points) || worldField;
+  heatmap.setFields(worldField, regionField());
+  restyle();
+  renderDataSource();
 }
 
-// Lazily fetch the 3-day forecast the first time it's needed (or again after a
-// Refresh). Cheap no-op if it's already loaded / in flight.
-async function ensureForecast(force = false) {
-  if ((forecastReady && !force) || forecastPending || !rawGlobal.length) return;
-  forecastPending = true;
-  try {
-    const { points } = await fetchForecast(grid, { force });
-    if (points.length && rawGlobal.length) {
-      mergeForecast(rawGlobal, points);
-      forecastReady = true;
-      if (dayIndex > 0) restyle(); // we're already looking at a future day
-    }
-  } catch (err) {
-    console.warn('[GudWeather] forecast load failed:', err.message);
-  } finally {
-    forecastPending = false;
-  }
+// The detail patch holds current readings only, so forecast days use the world
+// field everywhere.
+function regionField() {
+  return shownDay() === 0 && region ? region.field : null;
+}
+
+function weatherAt(lat, lon) {
+  return sampleFields(worldField, regionField(), lat, lon);
 }
 
 // ---- Data loading ---------------------------------------------------------
+const MINUTE = 60 * 1000;
+const REFRESH_EVERY = 20 * MINUTE; // Open-Meteo itself updates every 15 min
+const MIN_AGE = 5 * MINUTE; // asking again sooner only burns the daily quota
+const FORECAST_AGE = 60 * MINUTE;
+
 const loader = document.getElementById('loader');
 const dataSourceEl = document.getElementById('dataSource');
 
-let lastSource = null; // remember so the data-source line can be re-translated
+let loading = false;
+let loadFailed = false; // did the latest attempt to refresh fail?
+let failures = 0; // failed attempts in a row
+let nextLoad = Infinity; // when to refresh on our own
+let forecastLoading = false;
+let forecastFailed = false;
+let nextForecastTry = 0;
 
-function renderDataSource(source) {
-  lastSource = source;
-  if (!source) return;
-  dataSourceEl.innerHTML = {
-    loading: t('src.loading'),
-    live: t('src.live'),
-    cache: t('src.live') + t('src.cached'),
-    demo: t('src.demo'),
-    error: t('src.error'),
-  }[source];
+// One line that says plainly where the numbers come from and how old they are.
+function renderDataSource() {
+  const when = (key) => t(key).replace('{when}', timeAgo(updatedAt));
+  let text;
+  if (loading) text = t('src.loading');
+  else if (isDemo) text = t('src.demo');
+  else if (dayIndex > 0 && forecastLoading) text = t('src.fcLoading');
+  else if (dayIndex > 0 && !daily.length && forecastFailed) text = t('src.fcError');
+  else if (loadFailed && Date.now() - updatedAt > REFRESH_EVERY) text = when('src.stale');
+  else text = `${t('src.live')} · ${when('src.updated')}`;
+  dataSourceEl.innerHTML = text;
 }
 
-// Paint the globe immediately with a synthetic climate so the heatmap + emojis
-// are there the instant the page opens, instead of waiting on the network. The
-// real data quietly replaces it the moment loadWeather() resolves.
+// Paint the globe before the network answers: with the last real weather this
+// browser saw, or else a synthetic climate (labelled as demo data).
 function firstPaint() {
-  rawGlobal = syntheticWeather(grid);
-  emojiSubset = pickGlobalEmojis(rawGlobal);
-  emojis.build(applyProfile(emojiSubset, profile, dayIndex));
-  restyle();
+  const known = currentWeather.peek(worldNodes);
+  if (known.complete) {
+    current = known.points;
+    updatedAt = known.updatedAt;
+    isDemo = false;
+  } else {
+    current = syntheticWeather(worldNodes);
+    daily = current; // the stand-in climate covers the forecast days too
+  }
+  weatherChanged();
   loader.hidden = true;
 }
 
-async function loadWeather(force = false) {
-  // The globe is already painted (firstPaint / previous data), so we never blank
-  // it behind the full-screen loader — just show a tiny "updating…" note.
-  if (!rawGlobal.length) {
-    loader.hidden = false;
-    loader.querySelector('.loader__text').textContent = t('loader');
-  }
-  renderDataSource('loading');
+// Bring the world up to date, re-fetching readings older than maxAge.
+async function loadWeather(maxAge) {
+  if (loading) return;
+  loading = true;
+  renderDataSource();
   try {
-    const { points, source } = await fetchWeather(grid, { force });
-    rawGlobal = points;
-    forecastReady = false; // fresh current data — daily must be (re)merged
-    emojiSubset = pickGlobalEmojis(points);
-
-    // Build emoji sprites once (positions are fixed), then style for profile.
-    emojis.build(applyProfile(emojiSubset, profile, dayIndex));
-    restyle();
-
-    renderDataSource(source);
-
-    // If the user is already looking at a future day, pull the forecast now.
-    if (dayIndex > 0) ensureForecast(force);
-
-    // Re-load local detail too if we already know where the user is.
-    if (userLoc) loadLocal(userLoc.lat, userLoc.lon, force);
+    const fresh = await currentWeather.load(worldNodes, maxAge);
+    current = fresh.points;
+    updatedAt = fresh.updatedAt;
+    if (isDemo) daily = []; // drop the synthetic forecast along with the rest
+    isDemo = false;
+    loadFailed = false;
+    failures = 0;
+    nextLoad = Math.max(updatedAt + REFRESH_EVERY, Date.now() + MINUTE);
   } catch (err) {
-    console.error(err);
-    renderDataSource('error');
-  } finally {
-    loader.hidden = true;
+    console.warn('[GudWeather] weather load failed:', err.message);
+    loadFailed = true;
+    if (Date.now() < rateLimitedUntil()) {
+      nextLoad = rateLimitedUntil(); // the API told us when it's worth retrying
+    } else {
+      nextLoad = Date.now() + Math.min(15, 2 ** failures++) * MINUTE;
+    }
+  }
+  loading = false;
+  weatherChanged();
+  if (loadFailed) return;
+  if (dayIndex > 0) loadForecast();
+  // Refresh the detail patch too, unless a different one is already on its way.
+  if (region && region.key === regionWanted) loadRegion(region.lat, region.lon, maxAge);
+}
+
+// The multi-day outlook is only fetched once a future day is opened.
+async function loadForecast() {
+  if (forecastLoading || isDemo) return;
+  forecastLoading = true;
+  renderDataSource();
+  try {
+    daily = (await dailyWeather.load(worldNodes, FORECAST_AGE)).points;
+    forecastFailed = false;
+  } catch (err) {
+    console.warn('[GudWeather] forecast load failed:', err.message);
+    forecastFailed = true;
+    nextForecastTry = Math.max(rateLimitedUntil(), Date.now() + MINUTE);
+  }
+  forecastLoading = false;
+  weatherChanged();
+}
+
+// Fetch + show the detail patch covering a spot. No-op if it's already there,
+// unless maxAge says its readings are due a refresh.
+async function loadRegion(lat, lon, maxAge = null) {
+  if (isDemo) return; // never mix real detail into a made-up world
+  const grid = regionGrid(lat, lon);
+  const key = `${grid.lat0},${grid.lon0}`;
+  if (maxAge == null && key === regionWanted) return;
+  regionWanted = key;
+  const nodes = landNodes(grid, LAND);
+  if (!nodes.length) return; // open ocean: nothing to show
+  try {
+    const { points } = await currentWeather.load(nodes, maxAge ?? REFRESH_EVERY);
+    if (key !== regionWanted) return; // the view has moved on; a newer patch wins
+    const field = buildField(grid, points);
+    if (field) region = { key, lat, lon, grid, points, field };
+    weatherChanged();
+  } catch (err) {
+    console.warn('[GudWeather] region detail failed:', err.message);
+    if (key === regionWanted) regionWanted = ''; // so the next check tries again
   }
 }
 
-// Fetch + display the dense local patch around a location.
-async function loadLocal(lat, lon, force = false) {
-  try {
-    const { points } = await fetchLocalWeather(lat, lon, { force });
-    rawLocal = points;
-    rebuildLocalEmojis();
-    restyle();
-    applyZoomLOD();
-  } catch (err) {
-    console.warn('[GudWeather] local detail failed:', err.message);
-  }
+// Keep an open page current: refresh when due, but only while someone's looking.
+function keepFresh() {
+  if (document.visibilityState !== 'visible') return;
+  const now = Date.now();
+  if (now >= nextLoad) loadWeather(MIN_AGE);
+  else if (dayIndex > 0 && forecastFailed && now >= nextForecastTry) loadForecast();
+  else if (!regionWanted && !spinning && now >= rateLimitedUntil()) refreshFocusDetail();
+  renderDataSource(); // keeps "updated … ago" ticking
 }
+setInterval(keepFresh, 15 * 1000);
+document.addEventListener('visibilitychange', keepFresh);
+window.addEventListener('online', () => {
+  if (loadFailed) nextLoad = Math.min(nextLoad, Math.max(rateLimitedUntil(), Date.now()));
+  keepFresh();
+});
 
 // ---- Geolocation + fly-to -------------------------------------------------
 function requestLocation() {
@@ -281,14 +322,12 @@ function requestLocation() {
 }
 
 function onLocation(lat, lon) {
-  userLoc = { lat, lon };
   // A small float above the surface — enough to read as a pin without drifting
   // off its spot as the globe tilts.
   marker.position.copy(latLonToVec3(lat, lon, GLOBE_RADIUS * 1.02));
   marker.visible = true;
   flyToLatLon(lat, lon);
-  focusRegion = { lat, lon };
-  loadLocal(lat, lon);
+  loadRegion(lat, lon);
 }
 
 // Camera fly-to: slerp the camera direction onto the target location while
@@ -332,10 +371,7 @@ const ZOOM_DETAIL_DIST = 2.6;
 // where auto-spin pauses, so labels never smear past on a spinning globe).
 const LABELS_DIST = ZOOM_DETAIL_DIST;
 let emojiOn = true; // master emoji toggle state
-let focusRegion = null; // { lat, lon } the dense detail is currently loaded for
 let cityKey = ''; // guards re-selecting city labels every frame
-const centerRay = new THREE.Raycaster();
-const CENTER = new THREE.Vector2(0, 0);
 const _cdir = new THREE.Vector3(); // scratch: a city's world-space direction
 const _ndc = new THREE.Vector3(); // scratch: a sprite projected to clip space
 const _invWorld = new THREE.Quaternion(); // scratch: inverse of the world spin
@@ -368,9 +404,15 @@ function lerp(a, b, t) {
 // patch is small but each sprite is large, so keep emojis sparse to avoid a
 // cluttered wall — bigger stride = fewer, more comfortably spaced emojis.
 function strideFor(dist) {
-  if (dist > 2.2) return 5;
-  if (dist > 1.7) return 4;
-  return 3;
+  if (dist > 2.2) return 4;
+  if (dist > 1.7) return 3;
+  return 2;
+}
+
+// The largest a sprite floating at `radius` may be without looming on screen:
+// close to the ground, what matters is the distance to the sprite itself.
+function nearCap(screenSize, radius) {
+  return screenSize * Math.max(0.01, camera.position.length() - radius);
 }
 
 // One place that reconciles every zoom-dependent layer each frame: which emoji
@@ -382,15 +424,15 @@ function applyZoomLOD() {
 
   // Scale sprites with distance so their on-screen size stays roughly constant
   // (and modest — big emojis up close were overwhelming).
-  const emScale = clamp(dist * 0.013, 0.012, 0.05);
+  const emScale = Math.min(clamp(dist * 0.013, 0.012, 0.05), nearCap(0.035, 1.05));
   emojis.setScale(emScale);
   emojisLocal.setScale(emScale);
-  marker.scale.setScalar(clamp(dist * 0.012, 0.011, 0.02));
+  marker.scale.setScalar(Math.min(clamp(dist * 0.012, 0.011, 0.02), nearCap(0.03, 1.02)));
 
   // Prefer the dense region layer when zoomed in; fall back to the coarse
   // global emojis when zoomed out or while the region detail is still loading.
   // The dense patch is current-only, so it only shows on "Today".
-  const showLocal = emojiOn && zoomed && rawLocal.length > 0 && dayIndex === 0;
+  const showLocal = emojiOn && zoomed && !!region && shownDay() === 0;
   emojisLocal.group.visible = showLocal;
   emojis.group.visible = emojiOn && !showLocal;
 
@@ -399,7 +441,7 @@ function applyZoomLOD() {
     const s = strideFor(dist);
     if (s !== localStride) {
       localStride = s;
-      rebuildLocalEmojis();
+      styleRegionEmojis();
       emojisLocal.setScale(emScale);
     }
   }
@@ -454,8 +496,8 @@ function updateCities(dist) {
   const p = clamp((LABELS_DIST - dist) / (LABELS_DIST - controls.minDistance), 0, 1);
   const budget = Math.round(lerp(10, 60, p));
   const minSep = lerp(7, 1.5, p); // degrees between kept labels
-  const labelScale = clamp(dist * 0.0042, 0.0034, 0.0072);
-  const dotScale = clamp(dist * 0.0026, 0.0021, 0.0044);
+  const labelScale = Math.min(clamp(dist * 0.0042, 0.0034, 0.0072), nearCap(0.012, 1));
+  const dotScale = Math.min(clamp(dist * 0.0026, 0.0021, 0.0044), nearCap(0.0074, 1));
 
   // Re-select only when the view centre or zoom tier meaningfully changes;
   // otherwise keep sizes steady (cheap) and let the per-frame cull handle drift.
@@ -488,24 +530,10 @@ function angDist(a, b) {
 
 // When zoomed in and the view has settled, load detail for whatever region is
 // at the centre of the screen — so detail follows you anywhere, not just home.
-const FOCUS_SNAP = 8; // degrees: snap patch centres to a grid for cache reuse
-function snapTo(v, step) {
-  return Math.round(v / step) * step;
-}
 function refreshFocusDetail() {
-  if (!isZoomedIn() || dayIndex !== 0) return; // future days use the global field
-  centerRay.setFromCamera(CENTER, camera);
-  const hit = centerRay.intersectObject(baseSphere, false)[0];
-  if (!hit) return;
-  const local = world.worldToLocal(hit.point.clone());
-  const c = vec3ToLatLon(local);
-  // Snap the patch centre to a grid so nudging around a region reuses the same
-  // cached patch instead of firing a fresh fetch for every small pan.
-  const lat = snapTo(c.lat, FOCUS_SNAP);
-  const lon = snapTo(c.lon, FOCUS_SNAP);
-  if (focusRegion && angDist(focusRegion, { lat, lon }) < 1) return; // same cell
-  focusRegion = { lat, lon }; // set first so we don't re-trigger while loading
-  loadLocal(lat, lon);
+  if (!isZoomedIn() || dayIndex !== 0) return; // future days use the world field
+  const c = viewCenterLatLon();
+  loadRegion(c.lat, c.lon);
 }
 
 // ---- UI wiring ------------------------------------------------------------
@@ -521,7 +549,7 @@ function queueRestyle() {
   restyleQueued = true;
   requestAnimationFrame(() => {
     restyleQueued = false;
-    if (rawGlobal.length) restyle();
+    restyle();
   });
 }
 
@@ -545,7 +573,7 @@ function onPresetPick(p) {
 }
 renderPresets(presetsEl, onPresetPick);
 
-document.getElementById('refresh').addEventListener('click', () => loadWeather(true));
+document.getElementById('refresh').addEventListener('click', () => loadWeather(MIN_AGE));
 document.getElementById('locate').addEventListener('click', requestLocation);
 
 // ---- Floating toggles: spin + emojis (heatmap is always on) ----------------
@@ -587,13 +615,8 @@ forecastEl.addEventListener('click', (e) => {
   for (const b of forecastEl.querySelectorAll('.seg__btn')) {
     b.classList.toggle('seg__btn--on', b === btn);
   }
-  // Pull the daily forecast the first time a future day is opened (it merges in
-  // and re-renders when it lands; until then we gracefully show today's field).
-  if (dayIndex > 0) ensureForecast();
-  if (rawGlobal.length) {
-    rebuildLocalEmojis();
-    restyle();
-  }
+  if (dayIndex > 0) loadForecast();
+  weatherChanged(); // shows today's weather until the forecast has landed
 });
 
 // ---- Language switcher ----------------------------------------------------
@@ -623,9 +646,8 @@ onLangChange(() => {
   highlightLang();
   renderPresets(presetsEl, onPresetPick);
   syncSliders(); // refreshes tolerance words + re-highlights the active preset
-  renderDataSource(lastSource);
+  renderDataSource();
   setSpinning(spinning); // re-translate the floating spin button label
-  if (rawGlobal.length) restyle(); // re-translate verdicts
 });
 
 // ---- Hover tooltip --------------------------------------------------------
@@ -682,20 +704,17 @@ function hideReadout() {
 
 // Drop the reticle on the globe at a screen point so the tap has a precise,
 // geographic anchor. Lives on the world group, so it sticks to that spot as the
-// globe turns. Returns false if the tap missed the planet.
+// globe turns. Returns false if there's nothing to read there (space, open sea).
 function placeTapMarker(clientX, clientY) {
   pointer.x = (clientX / window.innerWidth) * 2 - 1;
   pointer.y = -(clientY / window.innerHeight) * 2 + 1;
-  raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObject(baseSphere, false)[0];
-  if (!hit) {
-    tapMarker.visible = false;
-    return false;
-  }
-  const local = world.worldToLocal(hit.point.clone());
-  const { lat, lon } = vec3ToLatLon(local);
+  const spot = pointedLatLon();
+  if (!spot || !weatherAt(spot.lat, spot.lon)) return false;
+  const { lat, lon } = spot;
   tapMarker.position.copy(latLonToVec3(lat, lon, GLOBE_RADIUS * 1.01));
-  tapMarker.scale.setScalar(clamp(camera.position.length() * 0.016, 0.014, 0.028));
+  tapMarker.scale.setScalar(
+    Math.min(clamp(camera.position.length() * 0.016, 0.014, 0.028), nearCap(0.045, 1.01))
+  );
   tapMarker.visible = true;
   return true;
 }
@@ -724,63 +743,39 @@ window.addEventListener('pointerup', (e) => {
   const moved = Math.hypot(e.clientX - touchStart.x, e.clientY - touchStart.y);
   touchStart = null;
   if (moved > 12) return; // that was a drag to rotate, not a tap
-  if (!placeTapMarker(e.clientX, e.clientY)) return; // tapped empty space
+  if (!placeTapMarker(e.clientX, e.clientY)) return; // nothing to read there
   aimTooltip(e.clientX, e.clientY);
   tapActive = true;
   clearTimeout(tapHideTimer);
   tapHideTimer = setTimeout(hideReadout, 4500);
 });
 
-// Nearest decorated sample to a lat/lon (angular-ish distance with lon wrap).
-function nearestPoint(lat, lon) {
-  let best = null;
-  let bestD = Infinity;
-  for (const p of decoratedAll) {
-    let dlon = Math.abs(p.lon - lon);
-    if (dlon > 180) dlon = 360 - dlon;
-    const d = (p.lat - lat) ** 2 + dlon ** 2;
-    if (d < bestD) {
-      bestD = d;
-      best = p;
-    }
-  }
-  return best;
+// The spot on the globe under the pointer, or null if it's off the planet.
+function pointedLatLon() {
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(baseSphere, false)[0];
+  // Bring the hit point back into the (rotating) world's local space.
+  return hit ? vec3ToLatLon(world.worldToLocal(hit.point.clone())) : null;
 }
 
 function updateTooltip() {
-  if (!pointerOnScreen || !decoratedAll.length) {
-    tooltip.hidden = true;
-    return;
-  }
-  raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObject(baseSphere, false)[0];
-  if (!hit) {
-    tooltip.hidden = true;
-    return;
-  }
-  // Bring the hit point back into the (rotating) world's local space.
-  const local = world.worldToLocal(hit.point.clone());
-  const { lat, lon } = vec3ToLatLon(local);
-
-  const p = nearestPoint(lat, lon);
+  const spot = pointerOnScreen ? pointedLatLon() : null;
+  const p = spot && weatherAt(spot.lat, spot.lon);
   if (!p) {
     tooltip.hidden = true;
     return;
   }
 
-  // Comfort colour/emoji/verdict come from the exact rendered pixel so they
-  // always agree with the map; the readings come from the nearest station.
-  const px = heatmap.sample(lat, lon);
-  const score = px ? scoreFromRGB(px[0], px[1], px[2]) : p.score;
-  const [cr, cg, cb] = px || p.rgb;
-  const emoji = px ? comfortEmoji(score) : p.emoji;
-  const verdict = px ? comfortVerdict(score) : p.verdict;
+  // Same field, same formula as the heatmap — so the colour, the verdict and
+  // the numbers can't contradict each other.
+  const score = comfortScore(p, profile);
+  const day = t(['day.today', 'day.tomorrow', 'day.after'][shownDay()]);
 
   tooltip.hidden = false;
   tooltip.innerHTML = `
-    <div class="tt__day">${dayName()}</div>
-    <div class="tt__head"><span class="tt__swatch" style="background:rgb(${cr},${cg},${cb})"></span><span class="tt__emoji">${emoji}</span> <span class="tt__sky">${p.sky}</span></div>
-    <div class="tt__verdict">${verdict}</div>
+    <div class="tt__day">${day}${isDemo ? ` · ${t('tt.demo')}` : ''}</div>
+    <div class="tt__head"><span class="tt__swatch" style="background:rgb(${scoreToRGB(score)})"></span><span class="tt__emoji">${comfortEmoji(score)}</span> <span class="tt__sky">${conditionEmoji(p.weatherCode, p.isDay)}</span></div>
+    <div class="tt__verdict">${comfortVerdict(score)}</div>
     <div class="tt__grid">
       <span>${t('tt.feels')}</span><b>${fmt(p.apparentTemp, '°C')}</b>
       <span>${t('tt.actual')}</span><b>${fmt(p.temp, '°C')}</b>
@@ -798,10 +793,6 @@ function fmt(v, unit) {
   return `${Math.round(v)}${unit}`;
 }
 
-function dayName() {
-  return t(['day.today', 'day.tomorrow', 'day.after'][dayIndex]);
-}
-
 // ---- Render loop ----------------------------------------------------------
 const lastCamPos = new THREE.Vector3();
 let stillMs = 0;
@@ -812,17 +803,19 @@ let wasZoomedIn = false; // tracks zoom-in transitions for the one-shot spin pau
 function animate() {
   requestAnimationFrame(animate);
   const now = performance.now();
-  const dt = now - prevFrame;
+  const dt = Math.min(100, now - prevFrame); // no leaps after a background tab
   prevFrame = now;
 
   if (flyAnim) flyAnim(now);
   // Hold the drift while a tap reading is on screen so its reticle (which sticks
   // to the globe) stays put under the readout box; resumes when it's dismissed.
-  else if (spinning && !tapActive) world.rotation.y += 0.00035; // gentle drift
+  else if (spinning && !tapActive) world.rotation.y += 0.000021 * dt; // gentle drift
 
-  // Ease rotation sensitivity with zoom: gentle drags up close, faster far out.
-  const d = camera.position.length();
-  controls.rotateSpeed = clamp(((d - controls.minDistance) / 5) * 0.5 + 0.1, 0.1, 0.6);
+  // Make the ground keep pace with the finger at every zoom level: a drag of one
+  // screen height turns the globe by exactly the stretch of surface on screen.
+  const altitude = camera.position.length() - GLOBE_RADIUS;
+  const visible = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * altitude;
+  controls.rotateSpeed = visible / (2 * Math.PI);
   controls.update();
 
   // Zooming in to inspect a region auto-pauses the spin *once*, on the moment
@@ -839,7 +832,7 @@ function animate() {
   // stillness when auto-spin is off.
   const moved = camera.position.distanceTo(lastCamPos);
   lastCamPos.copy(camera.position);
-  if (moved < 0.0015 && !spinning && !flyAnim) {
+  if (moved < 0.0005 * altitude && !spinning && !flyAnim) {
     stillMs += dt;
     if (stillMs > 280 && !focusChecked) {
       focusChecked = true;
@@ -873,6 +866,6 @@ if (window.matchMedia('(max-width: 560px)').matches) {
   panelShow.hidden = false;
 }
 
-firstPaint(); // instant synthetic globe — no waiting on the network
+firstPaint(); // instant globe — no waiting on the network
 animate();
-loadWeather().then(() => requestLocation());
+loadWeather(REFRESH_EVERY).then(() => requestLocation());

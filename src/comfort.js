@@ -64,34 +64,9 @@ export function scoreToRGB(score) {
   return RAMP[RAMP.length - 1].c.slice();
 }
 
-export function scoreToCSS(score) {
-  const [r, g, b] = scoreToRGB(score);
-  return `rgb(${r}, ${g}, ${b})`;
-}
-
-// Inverse of the ramp: closest score for an [r,g,b] (used so the tooltip can
-// turn a sampled heatmap pixel back into a comfort score → emoji/verdict).
-const _rampLUT = [];
-for (let i = 0; i <= 200; i++) {
-  const s = -1 + i / 100;
-  _rampLUT.push([s, scoreToRGB(s)]);
-}
-export function scoreFromRGB(r, g, b) {
-  let best = 0;
-  let bestD = Infinity;
-  for (const [s, c] of _rampLUT) {
-    const d = (c[0] - r) ** 2 + (c[1] - g) ** 2 + (c[2] - b) ** 2;
-    if (d < bestD) {
-      bestD = d;
-      best = s;
-    }
-  }
-  return best;
-}
-
 // WMO weather codes -> a "what's the sky doing" emoji, used in the tooltip.
 // https://open-meteo.com/en/docs (weather_code table)
-function conditionEmoji(code, isDay = true) {
+export function conditionEmoji(code, isDay = true) {
   if (code == null) return isDay ? '☀️' : '🌙';
   if (code === 0) return isDay ? '☀️' : '🌙';
   if (code <= 2) return isDay ? '🌤️' : '🌙';
@@ -133,27 +108,14 @@ function verdictKey(score) {
 }
 
 /**
- * Decorate a list of raw weather points with score/colour/emoji for a profile.
- * Pure function — returns new objects so the renderer can diff cheaply.
+ * Decorate weather points with what the emoji layer needs for a profile.
+ * Points without a usable reading are dropped rather than guessed at.
  */
-export function applyProfile(points, profile, dayIndex = 0) {
-  return points.map((p) => {
-    // Pick the chosen forecast day (falls back to the point itself for old data).
-    const d = (p.days && p.days[dayIndex]) || p;
-    const score = comfortScore(d, profile);
-    return {
-      ...p,
-      ...d, // surface this day's temp/humidity/etc for the tooltip
-      score,
-      rgb: scoreToRGB(score),
-      emoji: comfortEmoji(score),
-      sky: conditionEmoji(d.weatherCode, d.isDay),
-      verdict: comfortVerdict(score),
-    };
-  });
+export function applyProfile(points, profile) {
+  return points
+    .filter((p) => p.apparentTemp != null)
+    .map((p) => ({ lat: p.lat, lon: p.lon, emoji: comfortEmoji(comfortScore(p, profile)) }));
 }
-
-export { conditionEmoji };
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));

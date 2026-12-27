@@ -6,7 +6,8 @@
 import * as THREE from 'three';
 import { mesh, feature } from 'topojson-client';
 import worldTopo from 'world-atlas/countries-50m.json';
-import { LAT_MIN, LAT_STEP, LON_COLS } from './weather.js';
+import { rasterize } from './field.js';
+import { comfortScore, scoreToRGB } from './comfort.js';
 
 const DEG2RAD = Math.PI / 180;
 export const GLOBE_RADIUS = 1;
@@ -152,17 +153,24 @@ function landMask() {
   fillLand(ctx, features, MASK_W); // wrapped copy (east of the seam)
   fillLand(ctx, features, -MASK_W); // wrapped copy (west of the seam)
   const data = ctx.getImageData(0, 0, MASK_W, MASK_H).data;
-  _mask = { canvas, data };
+  _mask = data;
   return _mask;
 }
 
 /** True if (lat, lon) falls on land (per the equirectangular land mask). */
 export function isLand(lat, lon) {
-  const { data } = landMask();
+  const data = landMask();
   const x = Math.min(MASK_W - 1, Math.max(0, Math.floor(((lon + 180) / 360) * MASK_W)));
   const y = Math.min(MASK_H - 1, Math.max(0, Math.floor(((90 - lat) / 180) * MASK_H)));
   return data[(y * MASK_W + x) * 4 + 3] > 40;
 }
+
+/** Land lookup by mask pixel, for working out where weather is worth fetching. */
+export const LAND = {
+  w: MASK_W,
+  h: MASK_H,
+  isLand: (x, y) => landMask()[(y * MASK_W + x) * 4 + 3] > 40,
+};
 
 export function createStars(count = 1800) {
   const positions = [];
@@ -190,20 +198,18 @@ export function createStars(count = 1800) {
 }
 
 // ---- Heatmap layer --------------------------------------------------------
-// Renders the comfort field by bilinearly upscaling the regular lat/lon grid
-// (cheap: two small putImageData + scaled drawImage) and clipping to land. This
-// is a well-defined interpolation, so the tooltip can sample the exact rendered
-// pixel and always agree with what's on screen.
+// Paints the comfort colours on land. The interpolated temperatures are kept
+// between repaints, so moving a tolerance slider only has to re-colour them.
 export function createHeatmapLayer() {
-  const W = 1024;
-  const H = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-  const texture = new THREE.CanvasTexture(canvas);
+  const W = MASK_W; // one texel per land-mask pixel
+  const H = MASK_H;
+  const pixels = new Uint8Array(W * H * 4);
+  const texture = new THREE.DataTexture(pixels, W, H, THREE.RGBAFormat);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping; // no visible join at the date line
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
 
   // Sit the heatmap just barely above the base sphere. A tiny gap is enough to
   // avoid z-fighting (depthWrite is off and renderOrder keeps it on top), while
@@ -212,119 +218,48 @@ export function createHeatmapLayer() {
   const geo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.003, 96, 96);
   const mat = new THREE.MeshBasicMaterial({
     map: texture,
-    transparent: true,
-    opacity: 1, // land colours stay true; ocean is transparent (clipped out)
+    alphaTest: 0.45, // cut cleanly at the coast; the blue globe shows through
     depthWrite: false,
   });
   const meshObj = new THREE.Mesh(geo, mat);
   meshObj.renderOrder = 1; // just above the base globe
 
-  // Reusable offscreen grid canvases (sized per call, tiny).
-  const gSmall = document.createElement('canvas');
-  const gCtx = gSmall.getContext('2d');
-  const lSmall = document.createElement('canvas');
-  const lCtx = lSmall.getContext('2d');
-  let pixels = null; // cached pixel buffer for sampling (lazy)
+  let temps = null; // feels-like °C per pixel, north row first
 
-  function update(globalPoints, localPoints = []) {
-    ctx.clearRect(0, 0, W, H);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+  /** Take new weather: a world field plus an optional detail patch. */
+  function setFields(world, patch) {
+    temps = rasterize(world, patch, W, H);
+  }
 
-    // Coarse global field.
-    if (globalPoints.length) {
-      const cols = LON_COLS;
-      const rows = globalPoints.length / cols;
-      fillGrid(gSmall, gCtx, globalPoints, cols, rows, true);
-      const w = gSmall.width;
-      const maxLat = LAT_MIN + (rows - 1) * LAT_STEP;
-      const yTop = ((90 - maxLat) / 180) * H;
-      const yBot = ((90 - LAT_MIN) / 180) * H;
-      ctx.drawImage(gSmall, 0, yTop, W, yBot - yTop);
-      // Extend the edge rows out to the poles so high-latitude land isn't blank.
-      ctx.drawImage(gSmall, 0, 0, w, 1, 0, 0, W, yTop);
-      ctx.drawImage(gSmall, 0, rows - 1, w, 1, 0, yBot, W, H - yBot);
+  // Colours are looked up by temperature in 0.1° steps.
+  const T_MIN = -90;
+  const T_MAX = 70;
+  const STEPS = (T_MAX - T_MIN) * 10;
+  const lut = new Uint8Array((STEPS + 1) * 3);
+
+  /** Colour the current weather for a tolerance profile. */
+  function paint(profile) {
+    if (!temps) return;
+    for (let i = 0; i <= STEPS; i++) {
+      lut.set(scoreToRGB(comfortScore({ apparentTemp: T_MIN + i / 10 }, profile)), i * 3);
     }
-
-    // Dense local patch (a square sub-grid) drawn on top.
-    if (localPoints.length) {
-      const cols = Math.round(Math.sqrt(localPoints.length));
-      if (cols * cols === localPoints.length) {
-        let minLat = 90;
-        let maxLat = -90;
-        let minLon = 180;
-        let maxLon = -180;
-        for (const p of localPoints) {
-          if (p.lat < minLat) minLat = p.lat;
-          if (p.lat > maxLat) maxLat = p.lat;
-          if (p.lon < minLon) minLon = p.lon;
-          if (p.lon > maxLon) maxLon = p.lon;
-        }
-        if (maxLon - minLon < 180) {
-          // skip seam-crossing regions
-          fillGrid(lSmall, lCtx, localPoints, cols, cols, false);
-          const x0 = ((minLon + 180) / 360) * W;
-          const x1 = ((maxLon + 180) / 360) * W;
-          const yTop = ((90 - maxLat) / 180) * H;
-          const yBot = ((90 - minLat) / 180) * H;
-          ctx.drawImage(lSmall, x0, yTop, x1 - x0, yBot - yTop);
-        }
+    const land = landMask();
+    for (let y = 0; y < H; y++) {
+      const flipped = (H - 1 - y) * W; // textures start at the south edge
+      for (let x = 0; x < W; x++) {
+        const src = y * W + x;
+        const dst = (flipped + x) * 4;
+        const k = Math.max(0, Math.min(STEPS, Math.round((temps[src] - T_MIN) * 10))) * 3;
+        pixels[dst] = lut[k];
+        pixels[dst + 1] = lut[k + 1];
+        pixels[dst + 2] = lut[k + 2];
+        pixels[dst + 3] = land[src * 4 + 3];
       }
     }
-
-    // Clip everything to land so the field never bleeds onto the oceans.
-    ctx.save();
-    ctx.globalCompositeOperation = 'destination-in';
-    ctx.drawImage(landMask().canvas, 0, 0, W, H);
-    ctx.restore();
     texture.needsUpdate = true;
-    pixels = null; // invalidate sample cache
   }
 
-  // Sample the rendered colour at a lat/lon (null over ocean / unpainted).
-  function sample(lat, lon) {
-    if (!pixels) pixels = ctx.getImageData(0, 0, W, H).data;
-    const x = Math.min(W - 1, Math.max(0, Math.floor(((lon + 180) / 360) * W)));
-    const y = Math.min(H - 1, Math.max(0, Math.floor(((90 - lat) / 180) * H)));
-    const i = (y * W + x) * 4;
-    if (pixels[i + 3] < 40) return null;
-    return [pixels[i], pixels[i + 1], pixels[i + 2]];
-  }
-
-  return { mesh: meshObj, update, sample };
-}
-
-// Paint a regular grid of point colours into a small canvas (row-major, south
-// row first). `wrap` repeats the first column at the right edge so the
-// equirectangular seam interpolates instead of leaving a gap.
-function fillGrid(small, sctx, points, cols, rows, wrap) {
-  const w = cols + (wrap ? 1 : 0);
-  small.width = w;
-  small.height = rows;
-  const img = sctx.createImageData(w, rows);
-  const data = img.data;
-  for (let i = 0; i < points.length; i++) {
-    const row = Math.floor(i / cols);
-    const col = i % cols;
-    const cy = rows - 1 - row; // flip so north is at the top
-    const idx = (cy * w + col) * 4;
-    const rgb = points[i].rgb;
-    data[idx] = rgb[0];
-    data[idx + 1] = rgb[1];
-    data[idx + 2] = rgb[2];
-    data[idx + 3] = 255;
-  }
-  if (wrap) {
-    for (let cy = 0; cy < rows; cy++) {
-      const src = (cy * w) * 4;
-      const dst = (cy * w + cols) * 4;
-      data[dst] = data[src];
-      data[dst + 1] = data[src + 1];
-      data[dst + 2] = data[src + 2];
-      data[dst + 3] = 255;
-    }
-  }
-  sctx.putImageData(img, 0, 0);
+  return { mesh: meshObj, setFields, paint };
 }
 
 // ---- Emoji layer ----------------------------------------------------------
@@ -387,7 +322,7 @@ export function createEmojiLayer() {
     for (let i = 0; i < count; i++) pool[i].scale.setScalar(s);
   }
 
-  return { group, build: set, update: set, setScale };
+  return { group, update: set, setScale };
 }
 
 // ---- City labels ----------------------------------------------------------

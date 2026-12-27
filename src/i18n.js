@@ -31,10 +31,13 @@ const STRINGS = {
     'legend.mid': '😎 just right',
     loader: "Sniffing the planet's vibes…",
     'src.live': `live data · ${LIVE}`,
-    'src.cached': ' (cached)',
     'src.loading': '⏳ fetching live weather…',
-    'src.demo': '⚠️ rate-limited — showing a synthetic demo planet, try Refresh in a minute',
-    'src.error': 'Could not load weather 😬',
+    'src.updated': 'updated {when}',
+    'src.stale': "⚠️ couldn't refresh — still showing data from {when}",
+    'src.demo': "⚠️ can't get live weather — these are made-up demo numbers. We'll keep trying",
+    'src.fcLoading': '⏳ fetching the forecast…',
+    'src.fcError': '⚠️ no forecast right now — still showing today',
+    'tt.demo': 'demo data',
     'tt.feels': '🌡️ feels',
     'tt.actual': '🌡️ actual',
     'tt.humidity': '💧 humidity',
@@ -91,10 +94,13 @@ const STRINGS = {
     'legend.mid': '😎 en su punto',
     loader: 'Captando la buena onda del planeta…',
     'src.live': `datos en vivo · ${LIVE}`,
-    'src.cached': ' (en caché)',
     'src.loading': '⏳ buscando el clima en vivo…',
-    'src.demo': '⚠️ se nos fue la mano con las consultas — planeta de demo, dale a Recargar en un minuto',
-    'src.error': 'No se pudo cargar el clima 😬',
+    'src.updated': 'actualizado {when}',
+    'src.stale': '⚠️ no se pudo actualizar — estás viendo datos de {when}',
+    'src.demo': '⚠️ no hay clima en vivo por ahora — estos números son inventados, de demo. Seguimos intentando',
+    'src.fcLoading': '⏳ buscando el pronóstico…',
+    'src.fcError': '⚠️ no hay pronóstico por ahora — sigues viendo el de hoy',
+    'tt.demo': 'datos de demo',
     'tt.feels': '🌡️ se siente',
     'tt.actual': '🌡️ real',
     'tt.humidity': '💧 humedad',
@@ -151,10 +157,13 @@ const STRINGS = {
     'legend.mid': '😎 genau richtig',
     loader: 'Wir schnuppern die Vibes des Planeten…',
     'src.live': `Live-Daten · ${LIVE}`,
-    'src.cached': ' (zwischengespeichert)',
     'src.loading': '⏳ lade Live-Wetter…',
-    'src.demo': '⚠️ Limit erreicht — zeige einen Demo-Planeten, versuch es in einer Minute mit Aktualisieren',
-    'src.error': 'Wetter konnte nicht geladen werden 😬',
+    'src.updated': 'aktualisiert {when}',
+    'src.stale': '⚠️ Aktualisierung fehlgeschlagen — du siehst Daten von {when}',
+    'src.demo': '⚠️ gerade kein Live-Wetter — das sind erfundene Demo-Werte. Wir versuchen es weiter',
+    'src.fcLoading': '⏳ lade Vorhersage…',
+    'src.fcError': '⚠️ gerade keine Vorhersage — du siehst weiterhin heute',
+    'tt.demo': 'Demo-Daten',
     'tt.feels': '🌡️ gefühlt',
     'tt.actual': '🌡️ tatsächlich',
     'tt.humidity': '💧 Luftfeuchte',
@@ -208,6 +217,15 @@ function detectLang() {
 /** Translate a key for the current language (English fallback, key as last resort). */
 export function t(key) {
   return STRINGS[current][key] ?? STRINGS.en[key] ?? key;
+}
+
+/** "3 minutes ago" in the current language. */
+export function timeAgo(ts) {
+  const minutes = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  const rtf = new Intl.RelativeTimeFormat(current, { numeric: 'auto' });
+  if (minutes < 60) return rtf.format(-minutes, 'minute');
+  if (minutes < 48 * 60) return rtf.format(-Math.round(minutes / 60), 'hour');
+  return rtf.format(-Math.round(minutes / 1440), 'day');
 }
 
 export function getLang() {
